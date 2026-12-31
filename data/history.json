@@ -5,7 +5,7 @@
       "date": "2027-01-01",
       "published": false,
       "failed": true,
-      "reason": "No subject could be turned into a video: Orbital Space Data Centers: Script failed review: disclaimer_present: opportunity video needs a short spoken 'not financial advice' line; unsupported_claims: segment 29: \"According to Wikipedia, since the mid-2000s, militant organizations have hacked satellites to broadcast propaganda and to pilfer classified information from military communication networks.\" (Source S12 states that satellites have been hacked by militant organizations, but does not menti",
+      "reason": "No subject could be turned into a video: Oil and Energy Commodities: Script failed review: disclaimer_present: opportunity video needs a short spoken 'not financial advice' line; llm_logical_flow: segment 21: abrupt pivot to discussing Petronet LNG without establishing the connection to the preceding global macro and crude price discussion.; segment 32: abrupt pivot to the historical origin of commercial LNG plants in Cleveland in 1940, breaking the flow of contemporary supply and contract analy",
       "attempts": [
         {
           "slug": "opportunity-orbital-space-data-centers",
@@ -24,11 +24,29 @@
           "subject": "Tariffs and Shifting Global Trade",
           "reason": "Script failed review: required_sections: hook is 94 words (must fit in about 15 seconds of speech plus one beat); unsupported_claims: segment 24: \"According to 360 ONE, published in December 2026, Viral Shah predicts that if interest rates peak and the dollar corrects, gold could target four thousand five hundred dollars to four thousand seven hundred dollars in the second half of 2027.\" (Source S8 does not mention December 2026 as the publication date, nor does it name the publisher as 360 ONE (360 ONE is mentioned as the company Viral Shah is P) || segment 28: \"Resource demands also scale with manufacturing complexity, as seen in historical data showing a typical automobile in 2001 contained twenty to thirty kilograms of copper.\" (Source S10 states that a typical automobile in 2001 contained 20-30 kg of copper in the context of recycling per capita stocks, not as a demonstration that reso) || segment 28: \"As modern vehicles and green technologies evolve, their underlying material requirements continue to shift.\" (Source S10 does not mention modern vehicles and green technologies evolving or their material requirements shifting.) || segment 28: \"Tracking these baseline manufacturing metrics provides a clearer picture of future commodity demand.\" (Source S10 does not mention tracking baseline manufacturing metrics to provide a clearer picture of future commodity demand.)",
           "at": "2026-12-31T21:13:23+00:00"
+        },
+        {
+          "slug": "opportunity-oil-and-energy-commodities",
+          "subject": "Oil and Energy Commodities",
+          "reason": "Script failed review: disclaimer_present: opportunity video needs a short spoken 'not financial advice' line; llm_logical_flow: segment 21: abrupt pivot to discussing Petronet LNG without establishing the connection to the preceding global macro and crude price discussion.; segment 32: abrupt pivot to the historical origin of commercial LNG plants in Cleveland in 1940, breaking the flow of contemporary supply and contract analysis.; llm_no_filler: segment 42: contains channel promotion and disclaimer talk ('Please note that market forecasts carry uncertainty and this analysis is for educational purposes rather than personal financial advice. This is general information, so please weigh your own situation before any money decision.') which violates the hard rules against filler and channel-promotion talk.",
+          "at": "2026-12-31T22:27:32+00:00"
+        },
+        {
+          "slug": "opportunity-defence-drones-and-the-space-economy",
+          "subject": "Defence, drones and the space economy",
+          "reason": "Script failed review: figures_carry_dates: segment 20: figure without a date: According to Wikipedia in an undated entry, the total development cost of SpaceX; unsupported_claims: segment 26: \"In the Indian defense sector, CNBC-TV18 reported in December 2026 that Rahul Arora stated existing order backlogs at companies like Hindustan Aeronautics and Bharat Electronics could provide visibility for 18 percent to 20 percent growth over the next 24 months.\" (Source S8 states that existing backlogs at companies like Hindustan Aeronautics (HAL) and Bharat Electronics (BEL) provide visibility for 18% to 20% growth, but)",
+          "at": "2026-12-31T22:30:45+00:00"
+        },
+        {
+          "slug": "opportunity-ai-tools-and-automation-for-business",
+          "subject": "AI tools and automation for business",
+          "reason": "Script failed review: numbers_readable_by_voice: segment 18: symbol that a voice may misread (write it as words); segment 19: symbol that a voice may misread (write it as words); unsupported_claims: segment 31: \"Performance varies across complex cognitive tasks, as Stanford University's 2026 AI Index reported that leading models matched human benchmarks in multimodal reasoning and mathematics, while multi-step planning remained a challenge.\" (Segment 31 and segment 32 combine claims incorrectly or duplicate information; segment 32 is attributed as a separate sentence while the source groups scientifi) || segment 32: \"Performance varies across complex cognitive tasks, as Stanford University's 2026 AI Index reported that leading models matched human benchmarks in multimodal reasoning and mathematics, while multi-step planning remained a challenge.\" (The source states that leading AI models had matched or exceeded human performance on some benchmarks of scientific knowledge, multimodal reasoning and mathemat); llm_logical_flow: segment 3: abrupt jump from retail automation and AI definitions directly to Robert A. Stanger hard asset investment inflows.; segment 4: jumps from hard asset inflows to a stock price comparison of AMD and Nvidia reported by Mint.; segment 11: abrupt transition from stock market analysis of chipmakers to an FAA agreement with AI firm Air Space Intelligence.; segment 18: shifts abruptly from FAA air traffic management to corporate AI project failure rates from S&P Global.; llm_no_filler: segment 13: repeats the exact same deal terms about the ten percent stake and no upfront cost stated in segment 12.; segment 14: repeats for a third time that the FAA can take a ten percent stake with no upfront cost.; segment 33: repeats the standard educational disclaimer and warning already delivered in segment 30.",
+          "at": "2026-12-31T22:33:53+00:00"
         }
       ],
       "kind": "opportunity",
       "language": "en",
-      "updated": "2026-12-31T21:13:23+00:00"
+      "updated": "2026-12-31T22:33:53+00:00"
     }
   }
 }
