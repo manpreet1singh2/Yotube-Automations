@@ -1,5 +1,7 @@
 # Wealth Stories: an automatic YouTube channel
 
+**YouTube channel:** [Beast-Punjab-5](https://www.youtube.com/channel/UCkbPDF9Fry1o937f98Lgfkw) — the daily videos made by this repository are published here.
+
 Every day this project makes one 8-10 minute YouTube video and uploads it, with no one needing to press a button. The videos are:
 
 - **Documentaries** about how rich people and great companies built their wealth.
