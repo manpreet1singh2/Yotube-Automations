@@ -1,4 +1,34 @@
 {
   "version": 1,
-  "entries": {}
+  "entries": {
+    "2027-01-01": {
+      "date": "2027-01-01",
+      "published": false,
+      "failed": true,
+      "reason": "No subject could be turned into a video: Orbital Space Data Centers: Script failed review: disclaimer_present: opportunity video needs a short spoken 'not financial advice' line; unsupported_claims: segment 29: \"According to Wikipedia, since the mid-2000s, militant organizations have hacked satellites to broadcast propaganda and to pilfer classified information from military communication networks.\" (Source S12 states that satellites have been hacked by militant organizations, but does not menti",
+      "attempts": [
+        {
+          "slug": "opportunity-orbital-space-data-centers",
+          "subject": "Orbital Space Data Centers",
+          "reason": "Script failed review: disclaimer_present: opportunity video needs a short spoken 'not financial advice' line; unsupported_claims: segment 29: \"According to Wikipedia, since the mid-2000s, militant organizations have hacked satellites to broadcast propaganda and to pilfer classified information from military communication networks.\" (Source S12 states that satellites have been hacked by militant organizations, but does not mention military communication networks.); llm_logical_flow: segment 10: abrupt jump into satellite buses and CubeSats without a transitional connection explaining how terrestrial data centers relate to space platforms.; segment 14: sudden pivot to edge data centers on Earth after discussing orbital platforms, creating a disjointed narrative jump.; segment 16: sudden deep dive into Nvidia chip pricing and manufacturing, straying far from the central topic of orbital data centers.; llm_usefulness: segment 27: contains direct prescriptive advice ('Establish rigorous forecasting models early') which violates the rule against providing financial or operational advice.; segment 28: offers prescriptive advice ('Pair proactive monitoring with structured workload optimization'), violating the no-advice rule.; llm_no_filler: segment 30 and segment 31: repetitive phrasing covering nearly identical points regarding cloud service level agreements and exclusions for maintenance and force majeure.",
+          "at": "2026-12-31T21:07:05+00:00"
+        },
+        {
+          "slug": "opportunity-startups-and-venture-capital",
+          "subject": "Startups and venture capital",
+          "reason": "Script failed review: figures_carry_dates: segment 2: figure without a date: According to the National Venture Capital Association, nearly 2 million business",
+          "at": "2026-12-31T21:10:35+00:00"
+        },
+        {
+          "slug": "opportunity-tariffs-and-shifting-global-trade",
+          "subject": "Tariffs and Shifting Global Trade",
+          "reason": "Script failed review: required_sections: hook is 94 words (must fit in about 15 seconds of speech plus one beat); unsupported_claims: segment 24: \"According to 360 ONE, published in December 2026, Viral Shah predicts that if interest rates peak and the dollar corrects, gold could target four thousand five hundred dollars to four thousand seven hundred dollars in the second half of 2027.\" (Source S8 does not mention December 2026 as the publication date, nor does it name the publisher as 360 ONE (360 ONE is mentioned as the company Viral Shah is P) || segment 28: \"Resource demands also scale with manufacturing complexity, as seen in historical data showing a typical automobile in 2001 contained twenty to thirty kilograms of copper.\" (Source S10 states that a typical automobile in 2001 contained 20-30 kg of copper in the context of recycling per capita stocks, not as a demonstration that reso) || segment 28: \"As modern vehicles and green technologies evolve, their underlying material requirements continue to shift.\" (Source S10 does not mention modern vehicles and green technologies evolving or their material requirements shifting.) || segment 28: \"Tracking these baseline manufacturing metrics provides a clearer picture of future commodity demand.\" (Source S10 does not mention tracking baseline manufacturing metrics to provide a clearer picture of future commodity demand.)",
+          "at": "2026-12-31T21:13:23+00:00"
+        }
+      ],
+      "kind": "opportunity",
+      "language": "en",
+      "updated": "2026-12-31T21:13:23+00:00"
+    }
+  }
 }
