@@ -21,7 +21,7 @@ from .text import normalize, split_sentences  # noqa: F401  (re-exported for tes
 log = logging.getLogger("wealthdocs.audio")
 CACHE_VERSION = "v2"
 
-__all__ = ["synthesize", "cache_key", "EngineError"]
+__all__ = ["synthesize", "cache_key", "EngineError", "self_test"]
 
 
 def _voice_id(cfg, engine: str, language: str) -> str:
@@ -139,3 +139,31 @@ def synthesize(cfg, script: Script, workdir) -> List[AudioClip]:
         clips.append(AudioClip(segment=seg.index, path=str(path), duration=round(clip.duration, 3),
                                engine=name, sentences=list(clip.sentences)))
     return clips
+
+
+def self_test(cfg, languages=("en",), allow_download: bool = True):
+    """Preflight for the voice stack: imports, the Piper voice (downloaded and verified if needed) and one real
+    synthesis. Returns a list of Check; never raises."""
+    from ..models import Check
+    checks = []
+    try:
+        import numpy  # noqa: F401
+        import onnxruntime  # noqa: F401
+        try:
+            import piper_tts  # noqa: F401
+        except ImportError:
+            import piper  # noqa: F401
+        import num2words  # noqa: F401
+        checks.append(Check("voice_libraries_import", True, "numpy, onnxruntime, piper, num2words"))
+    except Exception as exc:  # noqa: BLE001
+        return [Check("voice_libraries_import", False, "%s: %s" % (type(exc).__name__, exc))]
+    for lang in languages:
+        try:
+            eng = PiperEngine(cfg, lang, allow_download=allow_download)
+            clip = eng.synthesize(["This is a short voice test, with $1.5 billion and 20%."], lang)[0] if lang == "en" \
+                else eng.synthesize(["यह एक छोटा परीक्षण है, ₹500 करोड़ और 20%."], lang)[0]
+            ok = 1.0 < clip.duration < 15.0 and float(np.max(np.abs(clip.samples))) > 0.05
+            checks.append(Check("piper_voice_%s" % lang, ok, "%s speaks, %.1fs" % (eng.voice_name, clip.duration)))
+        except Exception as exc:  # noqa: BLE001
+            checks.append(Check("piper_voice_%s" % lang, False, "%s: %s" % (type(exc).__name__, str(exc)[:200])))
+    return checks

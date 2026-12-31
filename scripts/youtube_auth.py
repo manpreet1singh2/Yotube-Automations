@@ -59,7 +59,10 @@ def main() -> int:
         print("Client ID and secret are required.")
         return 1
 
-    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    # Desktop-app clients accept any port. For a "Web application" client run with: --port 8080
+    # and register http://127.0.0.1:8080 as its Authorised redirect URI.
+    port = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 0
+    server = HTTPServer(("127.0.0.1", port), _Handler)
     redirect = f"http://127.0.0.1:{server.server_port}"
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
@@ -68,6 +71,8 @@ def main() -> int:
         "client_id": client_id, "redirect_uri": redirect, "response_type": "code",
         "scope": " ".join(SCOPES), "access_type": "offline", "prompt": "consent",
         "state": state, "code_challenge": challenge, "code_challenge_method": "S256"})
+    if "--account" in sys.argv:  # preselect the Google account that owns the channel
+        url += "&" + urllib.parse.urlencode({"login_hint": sys.argv[sys.argv.index("--account") + 1]})
     print("Opening your browser. If nothing opens, copy this address into it:\n")
     print(url + "\n")
     webbrowser.open(url)
@@ -88,6 +93,13 @@ def main() -> int:
               data.get("error_description", ""))
         print("Tip: remove this app at https://myaccount.google.com/permissions and run again.")
         return 1
+    if "--save-env" in sys.argv:  # write to the git-ignored .env, never show the token
+        env = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+        fd = os.open(env, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a") as fh:
+            fh.write("YOUTUBE_REFRESH_TOKEN=%s\n" % token)
+        print("SUCCESS. Refresh token saved to .env (scopes: %s)" % data.get("scope", ""))
+        return 0
     print("\nSUCCESS. Copy the line below into the GitHub Secret YOUTUBE_REFRESH_TOKEN")
     print("(Settings > Secrets and variables > Actions). Do not share it or save it in the repo.\n")
     print(token)

@@ -1,10 +1,14 @@
 """Image/video file handling: validate, normalise to 1920x1080 JPEG the video step can read."""
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 from typing import Optional, Tuple
 
-from PIL import Image, ImageFilter, ImageOps
+from PIL import Image, ImageFilter, ImageOps, ImageStat
+
+MAX_PIXELS = 60_000_000  # decompression-bomb guard (a 60 MP photo is already huge)
+Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
 W, H = 1920, 1080
 VARIANTS = ("full", "upper", "center")  # crops of the source, for long segments with few pictures
@@ -12,8 +16,10 @@ VARIANTS = ("full", "upper", "center")  # crops of the source, for long segments
 
 def open_rgb(path: Path) -> Image.Image:
     """Open and fully decode (raises if the file is broken), apply EXIF rotation, return RGB."""
-    with Image.open(path) as im:
-        im.load()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Image.DecompressionBombWarning)
+        im = Image.open(path)
+        im.load()  # raises on truncated or corrupt data; first frame only for animated files
         im = ImageOps.exif_transpose(im)
         if im.mode in ("RGBA", "LA", "P"):
             rgba = im.convert("RGBA")
@@ -77,3 +83,37 @@ def is_mp4(path: Path) -> bool:
         return b"ftyp" in head and path.stat().st_size > 20_000
     except OSError:
         return False
+
+
+def sniff_image(path: Path) -> str:
+    """'jpeg' | 'png' | 'webp' | '' from the first bytes (an HTML error page saved as .jpg returns '')."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(16)
+    except OSError:
+        return ""
+    if head[:3] == b"\xff\xd8\xff":
+        return "jpeg"
+    if head[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    return ""
+
+
+def quality_problem(im: Image.Image) -> str:
+    """Reason a picture is unsuitable as b-roll ('' if fine): mostly text/diagram/scan, or blurry."""
+    small = ImageOps.fit(im.convert("L"), (320, 180), Image.BILINEAR)
+    hist = small.histogram()
+    total = float(sum(hist))
+    extreme = (sum(hist[:40]) + sum(hist[216:])) / total
+    mid = sum(hist[70:186]) / total
+    if extreme > 0.93 and mid < 0.04:
+        return "looks like text or a diagram (two-tone)"
+    edges = ImageStat.Stat(small.filter(ImageFilter.FIND_EDGES).crop((8, 8, 312, 172))).mean[0]
+    if edges < 1.2:
+        return "too blurry or flat"
+    # page-like: bright almost-white sheet with sparse dark ink
+    if sum(hist[225:]) / total > 0.72:
+        return "mostly white (document?)"
+    return ""

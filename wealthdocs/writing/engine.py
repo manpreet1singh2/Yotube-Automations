@@ -22,9 +22,15 @@ LANG_RULES = {
            "(जैसे बिज़नेस, कंपनी, स्टार्टअप, इन्वेस्टमेंट, मार्केट) are fine but must be written in Devanagari. NO Roman-script Hindi, no needless English mixing. "
            "Write ALL numbers and years as Devanagari words (for example 'दो हज़ार पच्चीस', 'पंद्रह प्रतिशत', 'बारह करोड़'): never digits, never % or $ symbols."),
 }
+FOCUS = {
+    "documentary": "Focus on the person's decisions, bets, turning points, numbers that show scale, mistakes and the controversies sources report.",
+    "opportunity": ("Focus on what is changing now and why, numbers that show scale or speed, which industries and people are affected, "
+                    "skills and practical routes an ordinary person could use, costs, and risks and uncertainties. "
+                    "Skip textbook definitions unless the video cannot be understood without one."),
+}
 SOURCE_CHARS_PER_REQUEST = 14000
 MAX_SOURCE_CHARS = 9000        # per source, for the fact sheet
-REVIEW_SOURCE_CHARS = 5000     # per cited source in the claim check
+REVIEW_SOURCE_CHARS = 12000    # per cited source in the claim check
 REVIEW_BATCH = 14              # segments per claim-check request
 
 
@@ -76,6 +82,16 @@ def _chunks(pack: ResearchPack, per_request: int, per_source: int) -> List[str]:
     return blocks
 
 
+def _debug(llm: Any, label: str, prompt: str, raw: Any, note: str) -> None:
+    saver = getattr(llm, "save_debug", None)
+    if saver:
+        saver(label, prompt, raw, note)
+
+
+def _legend(pack: ResearchPack) -> str:
+    return "; ".join("%s = %s (%s%s)" % (x.id, x.publisher or x.title, x.kind, ", " + x.published if x.published else "") for x in pack.sources)
+
+
 def _as_list(data: Any, *keys: str) -> List[Any]:
     if isinstance(data, list):
         return data
@@ -97,8 +113,8 @@ def extract_facts(cfg: Any, llm: Any, pack: ResearchPack, max_facts: int = 70) -
     blocks = _chunks(pack, SOURCE_CHARS_PER_REQUEST, MAX_SOURCE_CHARS)
     per = max(12, max_facts // max(1, len(blocks)))
     for block in blocks[:8]:
-        data = llm.json(_prompt("facts", subject=pack.topic.subject, kind=pack.topic.kind, max_facts=per, sources=block),
-                        system=_system(), temperature=0.2)
+        data = llm.json(_prompt("facts", subject=pack.topic.subject, kind=pack.topic.kind, max_facts=per, focus=FOCUS[pack.topic.kind], sources=block),
+                        system=_system(), temperature=0.2, role="fast", label="facts")
         for item in _as_list(data, "facts"):
             if not isinstance(item, dict) or not str(item.get("text", "")).strip():
                 continue
@@ -120,13 +136,15 @@ def _fmt_facts(facts: List[Dict[str, Any]]) -> str:
 
 def _n_segments(cfg: Any, language: str) -> int:
     words = checks.target_words(cfg, language)
-    return max(40, min(60, int(round(words / 26.0))))
+    return max(38, min(60, int(round(words / 30.0))))
 
 
 def build_outline(cfg: Any, llm: Any, pack: ResearchPack, facts: List[Dict[str, Any]], n_segments: int) -> List[Dict[str, Any]]:
     arc = (PROMPTS / ("arc_%s.txt" % pack.topic.kind)).read_text(encoding="utf-8")
-    data = llm.json(_prompt("outline", subject=pack.topic.subject, kind=pack.topic.kind, language=LANG_NAME[pack.topic.language],
-                            n_segments=n_segments, arc=arc, facts=_fmt_facts(facts)), system=_system(), temperature=0.3)
+    prompt = _prompt("outline", subject=pack.topic.subject, kind=pack.topic.kind, language=LANG_NAME[pack.topic.language],
+                     n_segments=n_segments, arc=arc, facts=_fmt_facts(facts), legend=_legend(pack),
+                     topic_focus=("how this person built their wealth" if pack.topic.kind == "documentary" else "the opportunity and what an ordinary person can do"))
+    data = llm.json(prompt, system=_system(), temperature=0.3, label="outline", max_output_tokens=8192)
     beats = []
     for b in _as_list(data, "beats", "outline"):
         if not isinstance(b, dict):
@@ -136,14 +154,50 @@ def build_outline(cfg: Any, llm: Any, pack: ResearchPack, facts: List[Dict[str, 
                       "claim_kind": b.get("claim_kind") if b.get("claim_kind") in CLAIM_KINDS else "fact",
                       "segments": max(1, min(4, int(b.get("segments", 1) or 1)))})
     if not beats:
+        _debug(llm, "outline-unusable", prompt, data, "no beats could be read from the outline reply")
         raise LLMError("The model returned no usable outline")
     beats.sort(key=lambda b: SECTIONS.index(b["section"]))  # keeps the required section order
+    _ensure_sections(beats, pack.topic.kind)
+    _scale(beats, n_segments)
+    used = set()
+    for b in beats:  # a fact is told once; only the hook may preview a fact the story tells later
+        b["fact_ids"] = [f for f in b["fact_ids"] if f not in used]
+        if b["section"] != "hook":
+            used.update(b["fact_ids"])
     if beats[0]["section"] != "hook":
         beats.insert(0, {"section": "hook", "purpose": "Open with the most striking sourced fact", "fact_ids": beats[0]["fact_ids"][:1],
                          "claim_kind": "fact", "segments": 1})
     if beats[-1]["section"] != "conclusion":
         beats.append({"section": "conclusion", "purpose": "A meaningful closing thought", "fact_ids": [], "claim_kind": "lesson", "segments": 1})
     return beats
+
+
+def _ensure_sections(beats: List[Dict[str, Any]], kind: str) -> None:
+    """A video must have lessons and risks (and intro/body) whatever the model planned."""
+    have = {b["section"] for b in beats}
+    defaults = {
+        "intro": ("Who or what this is about and why it matters, in plain words", "fact", 2),
+        "body": ("The key developments, in cause-and-effect order", "fact", 6),
+        "lessons": ("Practical takeaways an ordinary viewer can apply, drawn from the facts already told", "lesson", 3),
+        "risks": ("Honest risks, uncertainties and what is still unknown, using sourced facts", "fact", 3),
+    }
+    for sec, (purpose, claim, n) in defaults.items():
+        if sec not in have:
+            beats.append({"section": sec, "purpose": purpose, "fact_ids": [], "claim_kind": claim, "segments": n})
+    beats.sort(key=lambda b: SECTIONS.index(b["section"]))
+
+
+def _scale(beats: List[Dict[str, Any]], n_segments: int) -> None:
+    """Shrink the biggest beats until the plan fits the target length; the hook stays at 2 segments."""
+    for b in beats:
+        if b["section"] == "hook":
+            b["segments"] = min(b["segments"], 2)
+    while sum(b["segments"] for b in beats) > n_segments:
+        big = max((b for b in beats if b["segments"] > 1 and b["section"] not in ("hook", "conclusion")),
+                  key=lambda b: b["segments"], default=None)
+        if big is None:
+            break
+        big["segments"] -= 1
 
 
 def _clean_segment(raw: Dict[str, Any], section: str, valid_ids: set, entities_default: List[str]) -> Optional[Segment]:
@@ -188,22 +242,30 @@ def _write_segments(cfg: Any, llm: Any, pack: ResearchPack, facts: List[Dict[str
             for fid in b["fact_ids"]:
                 if fid in by_id and fid not in fact_ids:
                     fact_ids.append(fid)
-        sub = [by_id[i] for i in fact_ids] or facts[:10]
+        sub = [by_id[i] for i in fact_ids]
+        if not sub or any(b["section"] in ("lessons", "risks") and not b["fact_ids"] for b in batch):
+            sub = sub + [f for f in facts if f["id"] not in fact_ids][:25]
         beat_text = "\n".join("%d. section=%s, %d segment(s), claim_kind=%s, facts=%s: %s" % (
             n + 1, b["section"], b["segments"], b["claim_kind"], ",".join(b["fact_ids"]) or "-", b["purpose"]) for n, b in enumerate(batch))
         prev = "\n".join(s.narration for s in out[-3:]) or "(this is the start of the video)"
-        data = llm.json(_prompt("segments", kind=pack.topic.kind, subject=pack.topic.subject, language_name=LANG_NAME[lang],
-                                language_rules=LANG_RULES[lang], words_per_segment=wps, previous=prev, beats=beat_text,
-                                facts=_fmt_facts(sub)), system=_system(), temperature=0.5, max_output_tokens=12000)
+        if len(out) > 3:
+            prev = ("ALREADY COVERED (do not retell any of it):\n" + "\n".join("- " + " ".join(s.narration.split()[:16]) for s in out[:-3])
+                    + "\n\nLAST SEGMENTS:\n" + prev)
+        prompt = _prompt("segments", kind=pack.topic.kind, subject=pack.topic.subject, language_name=LANG_NAME[lang],
+                         language_rules=LANG_RULES[lang], words_per_segment=wps, previous=prev, beats=beat_text,
+                         facts=_fmt_facts(sub), legend=_legend(pack))
+        data = llm.json(prompt, system=_system(), temperature=0.5, max_output_tokens=12000, label="segments")
         raws = [r for r in _as_list(data, "segments") if isinstance(r, dict)]
         sections_plan = [b["section"] for b in batch for _ in range(b["segments"])]
+        allowed = {b["section"] for b in batch}
         for n, raw in enumerate(raws):
-            section = sections_plan[min(n, len(sections_plan) - 1)]
+            section = raw.get("section") if raw.get("section") in allowed else sections_plan[min(n, len(sections_plan) - 1)]
             seg = _clean_segment(raw, section, valid, [pack.topic.subject])
             if seg:
                 out.append(seg)
         if len(raws) < need * 0.6:
             log.warning("Model wrote %d of %d requested segments", len(raws), need)
+            _debug(llm, "segments-short", prompt, data, "%d of %d segments" % (len(raws), need))
     for i, s in enumerate(out):
         s.index = i
     return out
@@ -240,6 +302,23 @@ def write_script(cfg: Any, llm: Any, pack: ResearchPack) -> Script:
     segs = _write_segments(cfg, llm, pack, facts, beats)
     if not segs:
         raise LLMError("The model wrote no segments")
+    draft = Script(topic=topic, language=topic.language, title="", description="", segments=segs)
+    target = checks.target_words(cfg, topic.language)
+    for _ in range(2):  # too short: ask for new sourced segments, never padding
+        if draft.word_count() >= 0.9 * target:
+            break
+        log.info("Draft is %d words, target %d; asking for more real content", draft.word_count(), target)
+        before = len(draft.segments)
+        draft = _extend(cfg, llm, draft, pack, int(target - draft.word_count()))
+        _reindex(draft.segments)
+        if len(draft.segments) == before:
+            break
+    segs = draft.segments
+    _ensure_disclaimer(draft)
+    excess = draft.word_count() - 1.1 * checks.target_words(cfg, topic.language)
+    if excess > 0:
+        log.info("Draft is %d words, %d over the target; cutting the least valuable segments", draft.word_count(), excess)
+        segs = _reindex(_cut(draft, int(excess)).segments)
     meta = _write_meta(cfg, llm, pack, segs)
     return Script(topic=topic, language=topic.language, title=meta["title"], description=meta["description"],
                   tags=meta["tags"], segments=segs, thumbnail_text=meta["thumbnail_text"])
@@ -369,6 +448,20 @@ def revise(cfg: Any, llm: Any, script: Script, pack: ResearchPack, report: QARep
 
 
 # ------------------------------------------------------------------ fit_duration
+
+DISCLAIMER_LINE = {
+    "en": "This is general information, not personal financial advice, so please weigh your own situation before any money decision.",
+    "hi": "यह सामान्य जानकारी है, निजी वित्तीय सलाह नहीं है, इसलिए पैसे से जुड़ा कोई भी फ़ैसला अपनी स्थिति देखकर ही लें।",
+}
+
+
+def _ensure_disclaimer(script: Script) -> None:
+    """Opportunity videos always carry one spoken 'not financial advice' line (added in code, not left to the model)."""
+    if script.topic.kind != "opportunity" or checks.disclaimer(script).passed:
+        return
+    target = next((s for s in reversed(script.segments) if s.section == "risks"), None) or script.segments[-1]
+    target.narration = target.narration.rstrip() + " " + DISCLAIMER_LINE[script.language]
+
 
 def _protected(seg: Segment, script: Script) -> bool:
     if seg.section in ("hook", "conclusion"):

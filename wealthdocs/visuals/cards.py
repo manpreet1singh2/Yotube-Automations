@@ -343,6 +343,18 @@ def data_card(cfg, seg: Segment, language: str, out: Path) -> Optional[Path]:
         if kind == "timeline" and card.get("items"):
             return timeline_card(cfg, str(card.get("title") or seg.on_screen), list(card["items"]), language, out,
                                  seg.section, seg.claim_kind)
+        from . import cards_more as more
+        if kind == "lesson" and card.get("title"):
+            return more.lesson_card(cfg, int(card.get("number") or 0), str(card["title"]), str(card.get("text", "")),
+                                    language, out, claim_kind=seg.claim_kind)
+        if kind == "risk" and card.get("title"):
+            return more.risk_card(cfg, str(card["title"]), str(card.get("text", "")), language, out, seg.claim_kind)
+        if kind == "comparison" and isinstance(card.get("left"), dict) and isinstance(card.get("right"), dict):
+            return more.comparison_card(cfg, str(card.get("title", "")), card["left"], card["right"], language, out,
+                                        seg.section, seg.claim_kind)
+        if kind == "chart" and isinstance(card.get("items"), list):
+            return more.chart_card(cfg, str(card.get("title", "")), card["items"], str(card.get("unit", "")),
+                                   str(card.get("kind", "bar")), language, out, seg.section, seg.claim_kind)
     except Exception:  # a malformed card must never break the video
         return None
     return None

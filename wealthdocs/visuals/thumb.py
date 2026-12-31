@@ -51,6 +51,15 @@ def _photo_layer(asset: VisualAsset) -> Optional[Image.Image]:
 
 
 def thumbnail(cfg, script: Script, assets: List[VisualAsset], out_path) -> Path:
+    """Never fails: if the photo version cannot be drawn, a designed no-photo thumbnail is made."""
+    try:
+        return _thumbnail(cfg, script, assets, out_path)
+    except Exception as exc:
+        log.warning("thumbnail with photo failed (%s); using the graphic version", exc)
+        return _thumbnail(cfg, script, [], out_path)
+
+
+def _thumbnail(cfg, script: Script, assets: List[VisualAsset], out_path) -> Path:
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     lang = script.language
@@ -68,7 +77,7 @@ def thumbnail(cfg, script: Script, assets: List[VisualAsset], out_path) -> Path:
         text_box = (64, 90, 700 - 64 + 40, TH - 150)
     else:
         _watermark(canvas, lang)
-        text_box = (72, 110, TW - 72, TH - 160)
+        text_box = (72, 100, 800, TH - 150)
     bw, bh = text_box[2] - text_box[0], text_box[3] - text_box[1]
     sp = 0.84 if lang == "hi" else 1.04
     size, lines = fit_text(text, bold, bw, bh, 190, min_size=64, max_lines=4, spacing=sp)
@@ -98,9 +107,23 @@ def thumbnail(cfg, script: Script, assets: List[VisualAsset], out_path) -> Path:
 
 
 def _watermark(canvas: Image.Image, language: str) -> None:
+    """Finance motif for photo-less thumbnails: rising bars, a trend arrow and a faint currency sign."""
+    from PIL import ImageDraw
     glyph = "\u20b9" if language == "hi" else "$"
     face = Typeface("en", True)
-    mask, base = face.mask(glyph, 760)
+    mask, base = face.mask(glyph, 620)
     layer = Image.new("RGBA", mask.size, GOLD + (0,))
-    layer.putalpha(mask.point(lambda v: v * 38 // 255))
-    canvas.alpha_composite(layer, (TW - mask.width + 60, max(0, (TH - mask.height) // 2 - 110)))
+    layer.putalpha(mask.point(lambda v: v * 14 // 255))
+    canvas.alpha_composite(layer, (TW - mask.width + 20, max(0, (TH - mask.height) // 2 - 40)))
+    over = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(over)
+    heights = [150, 220, 190, 300, 380, 470]
+    x = TW - 60 - 6 * 78
+    for i, h in enumerate(heights):
+        alpha = 70 + i * 28
+        d.rounded_rectangle([x + i * 78, TH - 90 - h, x + i * 78 + 56, TH - 90], radius=12, fill=GOLD + (alpha,))
+    pts = [(x + i * 78 + 28, TH - 90 - h - 40) for i, h in enumerate(heights)]
+    d.line(pts, fill=(248, 250, 252, 200), width=7, joint="curve")
+    ax, ay = pts[-1]
+    d.polygon([(ax + 22, ay - 22), (ax - 24, ay - 6), (ax + 6, ay + 26)], fill=(248, 250, 252, 230))
+    canvas.alpha_composite(over)

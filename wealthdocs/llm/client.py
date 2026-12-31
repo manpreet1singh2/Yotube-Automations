@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import time
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 import requests
@@ -17,11 +18,26 @@ _EXCLUDE = ("tts", "image", "live", "audio", "embedding", "embed", "aqa", "image
 
 
 class LLMError(RuntimeError):
-    """A Gemini call failed for good. Messages never contain the API key."""
+    """A Gemini call failed for good. Messages never contain the API key.
+
+    api_wide is True when the whole API is unusable for now (bad/missing key, every model out of quota or overloaded,
+    network down): stop the day. False when only this request failed (rejected prompt, unusable JSON, ...): another
+    subject may still work."""
+    api_wide = False
+
+    def __init__(self, message: str = "", api_wide: bool = False):
+        super().__init__(message)
+        self.api_wide = api_wide
 
 
 class _Quota(Exception):
     """This model's quota is used up (or it is unavailable): try the next model."""
+    daily = False
+    specific = False  # True when the failure belongs to this one request, not to the model or the API
+
+
+class _Unavailable(_Quota):
+    """Overloaded (5xx / persistent 429): try the next model now, come back to this one later."""
 
 
 class _GroundingRefused(Exception):
@@ -121,7 +137,7 @@ class GeminiLLM(LLM):
                  clock: Callable[[], float] = time.monotonic):
         key = api_key or cfg.secret("GEMINI_API_KEY")
         if not key:
-            raise LLMError("GEMINI_API_KEY is not set")
+            raise LLMError("GEMINI_API_KEY is not set", api_wide=True)
         self._key = key
         self.cfg = cfg
         self._sleep = sleep
@@ -135,6 +151,11 @@ class GeminiLLM(LLM):
         self._ground = None  # type: Optional[bool]
         self._schema_ok = True
         self.requests_made = 0
+        self._cool = {}  # type: Dict[str, float]   # model -> clock time before which it is skipped
+        self._think_bad = set()  # type: set  # models that rejected thinkingConfig
+        self.debug_dir = Path(getattr(cfg, "root", ".")) / "work" / "debug"
+        self.calls = []  # type: List[Dict[str, Any]]  # per-call stats: model, finish, tokens, seconds
+        self.last_raw = ""
 
     # -- safety
     def _clean(self, text: Any) -> str:
@@ -159,7 +180,7 @@ class GeminiLLM(LLM):
                 token = data.get("nextPageToken")
                 if not token:
                     break
-        except LLMError as exc:
+        except (LLMError, _Quota) as exc:
             log.warning("models.list failed (%s); using configured model names unverified", exc)
             names = []
         self._available = names
@@ -173,10 +194,10 @@ class GeminiLLM(LLM):
         return sorted(flash, key=rank)
 
     def models_for(self, role: str) -> List[str]:
-        role = "review" if role == "review" else "text"
+        role = role if role in ("review", "fast") else "text"
         if role in self._chains:
             return self._chains[role]
-        configured = list(self.cfg.get("gemini.%s_models" % ("review" if role == "review" else "text"), []) or [])
+        configured = list(self.cfg.get("gemini.%s_models" % role, []) or []) or list(self.cfg.get("gemini.text_models", []) or [])
         available = self.discover()
         if available:
             chain = [m for m in configured if m in available]
@@ -184,13 +205,13 @@ class GeminiLLM(LLM):
                 if m not in chain:
                     chain.append(m)
             if not chain:
-                raise LLMError("This key cannot use any model with generateContent")
+                raise LLMError("This key cannot use any model with generateContent", api_wide=True)
             if configured and chain[0] != configured[0]:
                 log.info("Preferred model %s unavailable; using %s", configured[0], chain[0])
         else:
             chain = configured
             if not chain:
-                raise LLMError("No Gemini models configured and models.list is unavailable")
+                raise LLMError("No Gemini models configured and models.list is unavailable", api_wide=True)
         self._chains[role] = chain
         return chain
 
@@ -221,7 +242,8 @@ class GeminiLLM(LLM):
             now = self._clock()
         self._last = now
 
-    def _http(self, method: str, url: str, body: Optional[dict], params: Optional[dict] = None) -> dict:
+    def _http(self, method: str, url: str, body: Optional[dict], params: Optional[dict] = None,
+              quick_5xx: int = 99) -> dict:
         headers = {"x-goog-api-key": self._key, "User-Agent": USER_AGENT, "Content-Type": "application/json"}
         delay = 2.0
         last = "unknown error"
@@ -229,11 +251,13 @@ class GeminiLLM(LLM):
             self._throttle()
             self.requests_made += 1
             try:
-                resp = requests.request(method, url, headers=headers, params=params, json=body, timeout=120)
+                resp = requests.request(method, url, headers=headers, params=params, json=body, timeout=170)
             except requests.RequestException as exc:
                 last = "network error %s" % type(exc).__name__
+                if isinstance(exc, requests.Timeout) and quick_5xx < 99:
+                    raise _Unavailable(last)  # a model that hangs hands over to the next one
                 if attempt >= self.max_retries:
-                    raise LLMError("Gemini request failed: " + last)
+                    raise LLMError("Gemini request failed: " + last, api_wide=True)
                 self._sleep(delay)
                 delay = min(delay * 2, 60)
                 continue
@@ -250,10 +274,15 @@ class GeminiLLM(LLM):
             if status in (429, 500, 502, 503, 504):
                 hint = _retry_delay(resp, payload)
                 daily = status == 429 and ("PerDay" in json.dumps(err) or (hint is not None and hint > 90))
-                if daily or attempt >= self.max_retries:
+                limit = self.max_retries if status == 429 else min(self.max_retries, quick_5xx)
+                if daily:
+                    exc = _Quota(last)
+                    exc.daily = True
+                    raise exc
+                if attempt >= limit:
                     if status == 429:
-                        raise _Quota(last)
-                    raise LLMError("Gemini request failed: " + last)
+                        raise _Unavailable(last)
+                    raise _Unavailable(last)
                 wait = max(hint + 1 if hint is not None else delay, 1.0)
                 log.info("Gemini %s, retrying in %.0fs", status, wait)
                 self._sleep(min(wait, 120))
@@ -262,85 +291,169 @@ class GeminiLLM(LLM):
             if status == 404:
                 raise _Quota(last)
             if status in (400, 403):
-                err_obj = LLMError("Gemini request rejected: " + last)
+                err_obj = LLMError("Gemini request rejected: " + last,
+                                   api_wide=status == 403 or "api key" in msg.lower() or "api_key" in msg.lower())
                 err_obj.status = status  # type: ignore[attr-defined]
                 err_obj.api_message = msg  # type: ignore[attr-defined]
                 raise err_obj
-            raise LLMError("Gemini request failed: " + last)
-        raise LLMError("Gemini request failed: " + last)
+            raise LLMError("Gemini request failed: " + last, api_wide=status == 401)
+        raise LLMError("Gemini request failed: " + last, api_wide=True)
+
+    # -- debugging
+    def save_debug(self, label: str, prompt: str, raw: Any, note: str = "") -> Optional[Path]:
+        """Keep a prompt and the raw reply for a failed step. The key is scrubbed."""
+        try:
+            self.debug_dir.mkdir(parents=True, exist_ok=True)
+            stamp = time.strftime("%H%M%S")
+            path = self.debug_dir / ("%s-%s-%d.txt" % (stamp, re.sub(r"[^a-z0-9_-]+", "_", label.lower()), len(self.calls)))
+            body = "NOTE: %s\nLAST CALL: %s\n\n=== PROMPT ===\n%s\n\n=== RAW REPLY ===\n%s\n" % (
+                note, json.dumps(self.calls[-1] if self.calls else {}), prompt, raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False))
+            path.write_text(self._clean(body), encoding="utf-8")
+            log.warning("Saved debug output for %s to %s", label, path)
+            return path
+        except OSError:
+            return None
 
     # -- generate
     def _generate(self, prompt: str, system: Optional[str], role: str, temperature: float,
                   grounded: bool, json_mode: bool, schema: Optional[dict], max_tokens: int = 8192) -> str:
         use_ground = bool(grounded) and bool(self.cfg.get("gemini.use_search_grounding", True)) and self._ground is not False
         errors = []  # type: List[str]
-        for model in self.models_for(role):
-            if model in self._dead:
-                continue
-            try:
-                return self._call_model(model, prompt, system, temperature, use_ground, json_mode, schema, max_tokens)
-            except _GroundingRefused:
-                self._ground = False
-                use_ground = False
+        specific_only = True
+        chain = self.models_for(role)
+        for rnd in range(2):
+            now = self._clock()
+            order = [m for m in chain if m not in self._dead and self._cool.get(m, 0) <= now]
+            if not order:  # everything is cooling down: try them anyway rather than give up
+                order = [m for m in chain if m not in self._dead]
+            transient = False
+            for idx, model in enumerate(order):
+                last = idx == len(order) - 1
                 try:
-                    return self._call_model(model, prompt, system, temperature, False, json_mode, schema, max_tokens)
+                    return self._call_model(model, prompt, system, role, temperature, use_ground, json_mode, schema, max_tokens, last)
+                except _GroundingRefused:
+                    self._ground = False
+                    use_ground = False
+                    try:
+                        return self._call_model(model, prompt, system, role, temperature, False, json_mode, schema, max_tokens, last)
+                    except _Quota as exc:
+                        errors.append("%s: %s" % (model, exc))
+                        specific_only = False
+                except _Unavailable as exc:
+                    errors.append("%s: %s" % (model, exc))
+                    if exc.specific:
+                        continue  # this request is the problem, not the model
+                    specific_only = False
+                    self._cool[model] = self._clock() + 300
+                    transient = True
+                    log.warning("%s unavailable (%s); trying the next model", model, str(exc)[:80])
                 except _Quota as exc:
                     errors.append("%s: %s" % (model, exc))
-            except _Quota as exc:
-                errors.append("%s: %s" % (model, exc))
-                if "HTTP 404" in str(exc):
-                    self._dead.add(model)
-        raise LLMError("All Gemini models failed or are out of quota. " + " | ".join(errors)[:600])
+                    specific_only = False
+                    if "HTTP 404" in str(exc):
+                        self._dead.add(model)
+                    elif exc.daily:
+                        self._cool[model] = self._clock() + 4 * 3600
+                        log.warning("%s daily quota used up; skipping it for now", model)
+            if not transient or rnd == 1:
+                break
+            log.info("All models overloaded; waiting 30 s before one more pass")
+            self._sleep(30)
+        raise LLMError("All Gemini models failed or are out of quota. " + " | ".join(errors)[-700:],
+                       api_wide=not (specific_only and errors))
 
-    def _call_model(self, model, prompt, system, temperature, ground, json_mode, schema, max_tokens) -> str:
-        gen = {"temperature": temperature, "maxOutputTokens": max_tokens}  # type: Dict[str, Any]
-        body = {"contents": [{"role": "user", "parts": [{"text": prompt}]}], "generationConfig": gen}
-        if system:
-            body["systemInstruction"] = {"parts": [{"text": system}]}
-        if ground:
-            body["tools"] = [{"google_search": {}}]  # JSON mode cannot be combined with search on all models
-        elif json_mode:
-            gen["responseMimeType"] = "application/json"
-            if schema and self._schema_ok:
-                gen["responseSchema"] = schema
-        url = "%s/models/%s:generateContent" % (BASE, model)
-        try:
-            data = self._http("POST", url, body)
-        except LLMError as exc:
-            status = getattr(exc, "status", None)
-            msg = getattr(exc, "api_message", "").lower()
-            if status in (400, 403) and ground:
-                raise _GroundingRefused()
-            if status == 400 and "responseMimeType" in body["generationConfig"] and (
-                    "schema" in msg or "mime" in msg or "json" in msg):
-                self._schema_ok = False
-                gen.pop("responseSchema", None)
-                if "mime" in msg:
-                    gen.pop("responseMimeType", None)
-                data = self._http("POST", url, body)
-            else:
+    def _thinking(self, role: str, model: str) -> Optional[dict]:
+        """Keep reasoning short so it cannot eat the output budget: Gemini 3 uses levels, 2.5 uses token budgets."""
+        if model in self._think_bad or "lite" in model and "2.5" not in model:
+            return None
+        if "gemini-3" in model or "gemini-4" in model or "latest" in model:
+            return {"thinkingLevel": "medium" if role == "review" else "low"}
+        return {"thinkingBudget": 1024 if role == "review" else 0}
+
+    def _call_model(self, model, prompt, system, role, temperature, ground, json_mode, schema, max_tokens, last=False) -> str:
+        quick = 99 if last else 1  # an overloaded model hands over to the next one after one retry
+        for attempt in range(3):
+            gen = {"temperature": temperature, "maxOutputTokens": max_tokens}  # type: Dict[str, Any]
+            think = self._thinking(role, model)
+            if think:
+                gen["thinkingConfig"] = think
+            body = {"contents": [{"role": "user", "parts": [{"text": prompt}]}], "generationConfig": gen}
+            if system:
+                body["systemInstruction"] = {"parts": [{"text": system}]}
+            if ground:
+                body["tools"] = [{"google_search": {}}]  # JSON mode cannot be combined with search on all models
+            elif json_mode:
+                gen["responseMimeType"] = "application/json"
+                if schema and self._schema_ok:
+                    gen["responseSchema"] = schema
+            url = "%s/models/%s:generateContent" % (BASE, model)
+            started = self._clock()
+            try:
+                try:
+                    data = self._http("POST", url, body, quick_5xx=quick)
+                except LLMError as exc:
+                    status = getattr(exc, "status", None)
+                    msg = getattr(exc, "api_message", "").lower()
+                    if status in (400, 403) and ground:
+                        raise _GroundingRefused()
+                    if status == 400 and "thinkingConfig" in gen and ("thinking" in msg or "invalid argument" in msg):
+                        log.info("%s rejected thinkingConfig (%s); not sending it to this model again", model, msg[:80])
+                        self._think_bad.add(model)
+                        gen.pop("thinkingConfig")
+                        data = self._http("POST", url, body, quick_5xx=quick)
+                    elif status == 400 and "responseMimeType" in gen and ("schema" in msg or "mime" in msg or "json" in msg):
+                        self._schema_ok = False
+                        gen.pop("responseSchema", None)
+                        if "mime" in msg:
+                            gen.pop("responseMimeType", None)
+                        data = self._http("POST", url, body, quick_5xx=quick)
+                    else:
+                        raise
+            except _Quota:
+                if ground and self._ground is None:
+                    # Search grounding may simply not be in this key's free quota.
+                    raise _GroundingRefused()
                 raise
-        except _Quota:
-            if ground and self._ground is None:
-                # Search grounding may simply not be in this key's free quota.
-                raise _GroundingRefused()
-            raise
-        text = self._parse(data)
-        if ground:
-            self._ground = True
-        return text
+            text, finish, usage = self._parse(data)
+            self._record(model, finish, usage, self._clock() - started)
+            self.last_raw = text
+            if finish == "MAX_TOKENS" and max_tokens < 32768 and attempt < 2:
+                log.warning("%s hit MAX_TOKENS at %d (thinking used %s); retrying with a bigger budget",
+                            model, max_tokens, usage.get("thoughtsTokenCount", 0))
+                self.save_debug("max_tokens-" + model, prompt, text, "cut off at %d output tokens" % max_tokens)
+                max_tokens = min(max_tokens * 2, 32768)
+                continue
+            if not text.strip():
+                exc = _Unavailable("empty answer (%s)" % finish)
+                exc.specific = True
+                raise exc
+            if ground:
+                self._ground = True
+            return text
+        exc = _Unavailable("output kept hitting the token limit")
+        exc.specific = True
+        raise exc
+
+    def _record(self, model: str, finish: str, usage: dict, seconds: float) -> None:
+        info = {"model": model, "finish": finish, "prompt_tokens": usage.get("promptTokenCount", 0),
+                "output_tokens": usage.get("candidatesTokenCount", 0), "thought_tokens": usage.get("thoughtsTokenCount", 0),
+                "seconds": round(seconds, 1)}
+        self.calls.append(info)
+        log.info("gemini model=%s finish=%s in=%s out=%s think=%s %.1fs", model, finish, info["prompt_tokens"],
+                 info["output_tokens"], info["thought_tokens"], seconds)
 
     @staticmethod
-    def _parse(data: dict) -> str:
+    def _parse(data: dict):
         cands = data.get("candidates") or []
+        usage = data.get("usageMetadata") or {}
         if not cands:
             reason = (data.get("promptFeedback") or {}).get("blockReason", "no candidates")
-            raise LLMError("Gemini returned no answer (%s)" % reason)
+            exc = _Unavailable("no answer (%s)" % reason)
+            exc.specific = True
+            raise exc
         parts = (cands[0].get("content") or {}).get("parts") or []
         text = "".join(p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought"))
-        if not text.strip():
-            raise LLMError("Gemini returned an empty answer (%s)" % cands[0].get("finishReason", "?"))
-        return text
+        return text, str(cands[0].get("finishReason", "")), usage
 
     # -- public API
     def text(self, prompt: str, *, system: Optional[str] = None, role: str = "text",
@@ -349,19 +462,21 @@ class GeminiLLM(LLM):
 
     def json(self, prompt: str, *, system: Optional[str] = None, schema: Optional[dict] = None,
              role: str = "text", grounded: bool = False, temperature: float = 0.4,
-             max_output_tokens: int = 8192) -> Any:
+             max_output_tokens: int = 8192, label: str = "json") -> Any:
         raw = self._generate(prompt, system, role, temperature, grounded, True, schema, max_output_tokens)
         try:
             return extract_json(raw)
         except ValueError:
             log.info("Invalid JSON from model; asking once more")
+            self.save_debug(label + "-invalid-json", prompt, raw, "first reply was not valid JSON")
         again = (prompt + "\n\nYour previous reply was not valid JSON. Reply again with ONLY valid JSON, "
                  "no commentary and no code fences.")
         raw = self._generate(again, system, role, min(temperature, 0.2), grounded, True, schema, max_output_tokens)
         try:
             return extract_json(raw)
         except ValueError as exc:
-            raise LLMError("Gemini did not return valid JSON after a retry: %s" % exc)
+            self.save_debug(label + "-invalid-json-2", again, raw, "second reply was not valid JSON")
+            raise LLMError("Gemini did not return valid JSON after a retry: %s" % exc, api_wide=False)
 
 
 def get_llm(cfg: Any) -> LLM:

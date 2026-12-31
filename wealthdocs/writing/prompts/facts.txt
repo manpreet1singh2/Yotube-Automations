@@ -1,11 +1,12 @@
 Extract a fact sheet from the SOURCES below for a video about: {{SUBJECT}} ({{KIND}}).
-Use only what the text says. Skip anything vague. Each item:
-- "text": one self-contained statement in English, with the date it applies to when the source gives one.
+Use only what the text says. Skip anything vague, trivial or purely gossip. A source whose text is only a headline or a few lines supports only what that text literally says. Each item:
+- "text": one self-contained statement in English, with the date it applies to when the source gives one. Keep numbers, names and dates exactly as the source has them. Mark allegations and reports as such ("reportedly", "according to ...").
 - "kind": "fact", "opinion" (someone's view; put the person or organisation in "who"), "prediction" (about the future), or "possibility" (could/may happen).
 - "who": speaker for opinions and predictions, else "".
 - "source_ids": the source ids it comes from, e.g. ["S2"].
 - "date": year or date the statement refers to, "" if unknown.
-Return a JSON array of up to {{MAX_FACTS}} items, most useful for the story first.
+{{FOCUS}}
+Prefer facts that explain HOW something happened or WHY (causes, decisions, turning points, numbers that show scale, mistakes, risks) over bare trivia. Return a JSON array of up to {{MAX_FACTS}} items, in the order a story would use them.
 
 SOURCES:
 {{SOURCES}}

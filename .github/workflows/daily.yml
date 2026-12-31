@@ -2,11 +2,14 @@ name: Daily video
 
 # GitHub cron runs in UTC and can be delayed by many minutes at busy times.
 #   12:15 UTC = 17:45 IST: starts early so the upload lands around 18:30 IST.
-#   14:30 UTC = 20:00 IST: retry. The one-video-per-day guard makes it a no-op if the first run published.
+#   14:30 UTC = 20:00 IST: retry 1.   16:45 UTC = 22:15 IST: retry 2.
+# The one-video-per-day guard makes a retry a no-op if the day already has its video. The channel day is
+# fixed when a run starts and all three slots fall on the same IST day, so a retry can never make up a past day.
 on:
   schedule:
     - cron: "15 12 * * *"
     - cron: "30 14 * * *"
+    - cron: "45 16 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -23,6 +26,10 @@ on:
         type: choice
         default: auto
         options: [auto, en, hi]
+      preflight:
+        description: "Only check the setup (keys, login, ffmpeg, voices); make no video"
+        type: boolean
+        default: false
 
 # Never two runs at once; a second one waits for the first.
 concurrency:
@@ -30,7 +37,9 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: write   # save data/history.json
+  issues: write     # open/close the "daily-run-failed" issue
+  actions: read     # find today's dry-run artifact (the once-per-day marker while YouTube secrets are missing)
 
 jobs:
   make-video:
@@ -39,7 +48,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      DRY_RUN: ${{ inputs.dry_run == true }}
+      PYTHONUNBUFFERED: "1"
       KIND: ${{ inputs.kind }}
       LANGUAGE: ${{ inputs.language }}
       # Extra system packages other parts of the project need: add them to this one line.
@@ -49,34 +58,75 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Decides publish / dry run / skip / fail BEFORE anything expensive. Without all three YouTube secrets a
+      # scheduled run makes one dry run per channel day (the first slot), later slots skip, and a manual
+      # publish run fails at once with a clear message.
+      - name: Decide what to do
+        id: mode
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_PREFLIGHT: ${{ inputs.preflight }}
+          HAVE_YT_ID: ${{ secrets.YOUTUBE_CLIENT_ID != '' }}
+          HAVE_YT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET != '' }}
+          HAVE_YT_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN != '' }}
+        run: |
+          day="$(TZ=Asia/Kolkata date +%F)"
+          DRY_ARTIFACTS_TODAY="$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=dry-run-${day}&per_page=10" \
+            --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)"
+          export DRY_ARTIFACTS_TODAY
+          python3 scripts/ci_mode.py
+
       - uses: actions/setup-python@v5
+        if: ${{ steps.mode.outputs.run == 'true' }}
         with:
           python-version: "3.12"
           cache: pip
 
       - name: Install system packages
+        if: ${{ steps.mode.outputs.run == 'true' }}
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq $APT_PACKAGES
 
       - name: Cache voice models and downloads
+        if: ${{ steps.mode.outputs.run == 'true' }}
         uses: actions/cache@v4
         with:
-          path: .cache
-          key: cache-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
+          path: |
+            .cache/piper
+            .cache/tts
+          key: cache-${{ runner.os }}-${{ hashFiles('config/channel.yaml') }}
           restore-keys: cache-${{ runner.os }}-
 
       - name: Install Python packages
+        if: ${{ steps.mode.outputs.run == 'true' }}
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
+          pip install -r requirements.txt
           if [ -n "$PIP_EXTRAS" ]; then pip install $PIP_EXTRAS; fi
 
-      - name: Quick tests
-        run: python -m pytest -q -x
+      # Unit tests live in ci.yml; the daily run only checks the setup so a development-only test failure
+      # can never stop a video. In a normal daily run this step only reports; a "preflight" run fails on problems.
+      - name: Setup check (preflight)
+        if: ${{ steps.mode.outputs.run == 'true' }}
+        continue-on-error: ${{ steps.mode.outputs.mode != 'preflight' }}
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+        run: python -m wealthdocs check
 
       - name: Make and publish today's video
+        # A hung step must not eat the whole job: the history and issue steps below still need time.
+        timeout-minutes: 100
+        if: ${{ steps.mode.outputs.run == 'true' && steps.mode.outputs.mode != 'preflight' }}
         env:
+          DRY_RUN: ${{ steps.mode.outputs.dry }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
@@ -91,7 +141,7 @@ jobs:
           python -m wealthdocs run $args
 
       - name: Save the written files (script, research, checks, metadata)
-        if: ${{ always() }}
+        if: ${{ always() && steps.mode.outputs.run == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: run-details
@@ -100,11 +150,29 @@ jobs:
             work/**/research.json
             work/**/qa.json
             work/**/metadata.json
+            work/**/rejected_topics.json
+            work/run-result.json
           if-no-files-found: ignore
           retention-days: 3
 
+      # The name `dry-run-<day>` doubles as the "already done today" marker for scheduled dry runs; it is
+      # only created after a successful run that produced a video.
+      - name: Save the dry-run video for the owner (YouTube secrets missing)
+        if: ${{ success() && steps.mode.outputs.auto_dry == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dry-run-${{ steps.mode.outputs.day }}
+          path: |
+            work/**/*.mp4
+            work/**/thumbnail.jpg
+            work/**/metadata.json
+            work/**/qa.json
+            work/**/script.json
+          if-no-files-found: error
+          retention-days: 3
+
       - name: Save the video and thumbnail (dry runs and failures only)
-        if: ${{ failure() || inputs.dry_run == true }}
+        if: ${{ (failure() || steps.mode.outputs.dry == 'true') && steps.mode.outputs.auto_dry != 'true' && steps.mode.outputs.run == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: test-video
@@ -115,9 +183,9 @@ jobs:
           retention-days: 3
 
       # The daily commit also counts as repository activity, which stops GitHub from
-      # switching off scheduled workflows after 60 quiet days.
+      # switching off scheduled workflows after 60 quiet days. Failed days are recorded too.
       - name: Save history to main
-        if: ${{ !cancelled() && inputs.dry_run != true }}
+        if: ${{ always() && steps.mode.outputs.mode == 'publish' }}
         run: |
           if git diff --quiet -- data/history.json && [ -z "$(git ls-files --others --exclude-standard data/history.json)" ]; then
             echo "History unchanged."
@@ -125,12 +193,56 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/history.json
-          git commit -m "Update publish history [skip ci]"
-          for attempt in 1 2 3 4 5; do
-            git pull --rebase origin main && git push origin HEAD:main && exit 0
+          cp data/history.json "$RUNNER_TEMP/history-mine.json"
+          # Never rebase: a conflict in the JSON file would wedge every later attempt. Start from the newest
+          # main each time and merge our entries into its file (a published day always wins).
+          for attempt in 1 2 3 4 5 6; do
+            git fetch origin main &&
+              git reset --hard FETCH_HEAD &&
+              python3 scripts/merge_history.py "$RUNNER_TEMP/history-mine.json" data/history.json &&
+              git add data/history.json || { sleep $((attempt * 5)); continue; }
+            if git diff --cached --quiet; then echo "History already up to date on main."; exit 0; fi
+            git commit -q -m "Update publish history [skip ci]" &&
+              git push origin HEAD:main && exit 0
             echo "Push failed (attempt $attempt); retrying."
             sleep $((attempt * 5))
           done
-          echo "Could not push history." >&2
+          echo "Could not push history. If a video was published, the next run finds it on YouTube and repairs the record." >&2
           exit 1
+
+      # Owner notification: one issue, labelled daily-run-failed, opened or updated on failure and closed on success.
+      # GitHub emails the repository owner when the issue is created.
+      - name: Open or update the failure issue
+        if: ${{ failure() && steps.mode.outputs.mode == 'publish' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          reason="The run failed before it could write a reason. Open the run and read the red step."
+          if [ -f work/run-result.json ]; then
+            reason="$(jq -r '"Date: \(.date)\n\nReason: \(.reason)\n\nSubjects tried:\n" + ((.attempts // []) | map("- \(.subject // "(selection)"): \(.reason)") | join("\n"))' work/run-result.json)"
+          fi
+          body="No video was published by the latest run.
+
+          ${reason}
+
+          Run: ${RUN_URL}
+
+          What happens next: later scheduled runs the same day try again automatically. If today ends without a video, nothing is made up; tomorrow continues normally. This issue is closed automatically after the next successful run. See docs/SETUP.md, section 'When a day fails'."
+          gh label create daily-run-failed --color B60205 --description "The daily video run failed" --force || true
+          number="$(gh issue list --label daily-run-failed --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --body "$body"
+          else
+            gh issue create --title "Daily video run failed" --label daily-run-failed --body "$body"
+          fi
+
+      - name: Close the failure issue
+        if: ${{ success() && steps.mode.outputs.mode == 'publish' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          for number in $(gh issue list --label daily-run-failed --state open --json number --jq '.[].number'); do
+            gh issue close "$number" --comment "Fixed: a later run succeeded (${RUN_URL})."
+          done

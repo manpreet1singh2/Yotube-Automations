@@ -227,3 +227,203 @@ people:
   - {name: "Andrew Forrest", wikipedia: "Andrew Forrest", wikidata: Q504773, region: global}
   - {name: "Mike Cannon-Brookes", wikipedia: "Mike Cannon-Brookes", wikidata: Q23939846, region: global}
   - {name: "Scott Farquhar", wikipedia: "Scott Farquhar", wikidata: Q23939847, region: global}
+  - {name: "Rajiv Bajaj", wikipedia: "Rajiv Bajaj", wikidata: Q16196667, region: india}
+  - {name: "Pawan Munjal", wikipedia: "Pawan Munjal", wikidata: Q17082443, region: india}
+  - {name: "Nusli Wadia", wikipedia: "Nusli Wadia", wikidata: Q3535532, region: india}
+  - {name: "Adi Godrej", wikipedia: "Adi Godrej", wikidata: Q2824374, region: india}
+  - {name: "Deepak Parekh", wikipedia: "Deepak Parekh", wikidata: Q5250522, region: india}
+  - {name: "Rajesh Gopinathan", wikipedia: "Rajesh Gopinathan", wikidata: Q28245866, region: india}
+  - {name: "Kalanithi Maran", wikipedia: "Kalanithi Maran", wikidata: Q3519776, region: india}
+  - {name: "Sanjiv Goenka", wikipedia: "Sanjiv Goenka", wikidata: Q7418566, region: global}
+  - {name: "Gopichand Hinduja", wikipedia: "Gopichand Hinduja", wikidata: Q24206088, region: india}
+  - {name: "S. P. Hinduja", wikipedia: "S. P. Hinduja", wikidata: Q7395367, region: global}
+  - {name: "Prakash Hinduja", wikipedia: "Prakash Hinduja", wikidata: Q24206169, region: global}
+  - {name: "Ajay Piramal", wikipedia: "Ajay Piramal", wikidata: Q4699651, region: india}
+  - {name: "Swati Piramal", wikipedia: "Swati Piramal", wikidata: Q7654042, region: india}
+  - {name: "Anil Agarwal", wikipedia: "Anil Agarwal (industrialist)", wikidata: Q4056654, region: india}
+  - {name: "Naveen Jindal", wikipedia: "Naveen Jindal", wikidata: Q7077154, region: india}
+  - {name: "Om Prakash Jindal", wikipedia: "Om Prakash Jindal", wikidata: Q260004, region: india}
+  - {name: "Baba Kalyani", wikipedia: "Baba Kalyani", wikidata: Q4837323, region: india}
+  - {name: "Shashi and Ravi Ruia", wikipedia: "Shashi and Ravi Ruia", wikidata: Q7296655, region: india}
+  - {name: "Analjit Singh", wikipedia: "Analjit Singh", wikidata: Q4751029, region: india}
+  - {name: "Sunil Kant Munjal", wikipedia: "Sunil Kant Munjal", wikidata: Q7640308, region: india}
+  - {name: "Kris Gopalakrishnan", wikipedia: "Kris Gopalakrishnan", wikidata: Q6437174, region: india}
+  - {name: "Rishad Premji", wikipedia: "Rishad Premji", wikidata: Q64746875, region: global}
+  - {name: "Roshni Nadar", wikipedia: "Roshni Nadar", wikidata: Q7368846, region: india}
+  - {name: "Vineet Jain", wikipedia: "Vineet Jain", wikidata: Q16730143, region: india}
+  - {name: "Samir Jain", wikipedia: "Samir Jain", wikidata: Q7409508, region: india}
+  - {name: "Pankaj Patel", wikipedia: "Pankaj Patel", wikidata: Q7131291, region: india}
+  - {name: "Habil Khorakiwala", wikipedia: "Habil Khorakiwala", wikidata: Q114567445, region: global}
+  - {name: "Yusuf Hamied", wikipedia: "Yusuf Hamied", wikidata: Q8061952, region: global}
+  - {name: "Vijay Kedia", wikipedia: "Vijay Kedia", wikidata: Q29913305, region: global}
+  - {name: "Porinju Veliyath", wikipedia: "Porinju Veliyath", wikidata: Q32668301, region: global}
+  - {name: "Mohnish Pabrai", wikipedia: "Mohnish Pabrai", wikidata: Q6894268, region: global}
+  - {name: "Divya Gokulnath", wikipedia: "Divya Gokulnath", wikidata: Q106122307, region: india}
+  - {name: "Peyush Bansal", wikipedia: "Peyush Bansal", wikidata: Q22958497, region: india}
+  - {name: "Bhupendra Kumar Modi", wikipedia: "Bhupendra Kumar Modi", wikidata: Q4834084, region: global}
+  - {name: "Manu Chhabria", wikipedia: "Manu Chhabria", wikidata: Q6752268, region: india}
+  - {name: "Hari Shankar Singhania", wikipedia: "Hari Shankar Singhania", wikidata: Q5657201, region: india}
+  - {name: "Gautam Singhania", wikipedia: "Gautam Singhania", wikidata: Q5527892, region: india}
+  - {name: "Rohit Bansal", wikipedia: "Rohit Bansal", wikidata: Q19664925, region: india}
+  - {name: "Arvind Krishna", wikipedia: "Arvind Krishna", wikidata: Q84053114, region: global}
+  - {name: "Shantanu Narayen", wikipedia: "Shantanu Narayen", wikidata: Q2622748, region: india}
+  - {name: "Parag Agrawal", wikipedia: "Parag Agrawal", wikidata: Q100276124, region: global}
+  - {name: "Leena Nair", wikipedia: "Leena Nair", wikidata: Q6516350, region: global}
+  - {name: "Indra Nooyi", wikipedia: "Indra Nooyi", wikidata: Q264913, region: india}
+  - {name: "Ajay Banga", wikipedia: "Ajay Banga", wikidata: Q4699676, region: india}
+  - {name: "Vikram Pandit", wikipedia: "Vikram Pandit", wikidata: Q1397622, region: global}
+  - {name: "David Ellison", wikipedia: "David Ellison", wikidata: Q5233363, region: global}
+  - {name: "Lachlan Murdoch", wikipedia: "Lachlan Murdoch", wikidata: Q3215817, region: global}
+  - {name: "Strive Masiyiwa", wikipedia: "Strive Masiyiwa", wikidata: Q7624176, region: global}
+  - {name: "Patrice Motsepe", wikipedia: "Patrice Motsepe", wikidata: Q180639, region: global}
+  - {name: "Johann Rupert", wikipedia: "Johann Rupert", wikidata: Q6216224, region: global}
+  - {name: "Nicky Oppenheimer", wikipedia: "Nicky Oppenheimer", wikidata: Q1340936, region: global}
+  - {name: "Mohammed Dewji", wikipedia: "Mohammed Dewji", wikidata: Q6893059, region: global}
+  - {name: "Femi Otedola", wikipedia: "Femi Otedola", wikidata: Q5442800, region: global}
+  - {name: "Folorunso Alakija", wikipedia: "Folorunso Alakija", wikidata: Q8564253, region: global}
+  - {name: "Mike Adenuga", wikipedia: "Mike Adenuga", wikidata: Q16001794, region: global}
+  - {name: "Naguib Sawiris", wikipedia: "Naguib Sawiris", wikidata: Q1391723, region: global}
+  - {name: "Nassef Sawiris", wikipedia: "Nassef Sawiris", wikidata: Q1431063, region: global}
+  - {name: "Onsi Sawiris", wikipedia: "Onsi Sawiris", wikidata: Q733864, region: global}
+  - {name: "Samih Sawiris", wikipedia: "Samih Sawiris", wikidata: Q734027, region: global}
+  - {name: "Jorge Paulo Lemann", wikipedia: "Jorge Paulo Lemann", wikidata: Q122286, region: global}
+  - {name: "Marcos Galperin", wikipedia: "Marcos Galperin", wikidata: Q5996574, region: global}
+  - {name: "Luiza Trajano", wikipedia: "Luiza Trajano", wikidata: Q10320897, region: global}
+  - {name: "Julio Mario Santo Domingo", wikipedia: "Julio Mario Santo Domingo", wikidata: Q5399460, region: global}
+  - {name: "Luis Carlos Sarmiento", wikipedia: "Luis Carlos Sarmiento", wikidata: Q6700417, region: global}
+  - {name: "Alejandro Santo Domingo", wikipedia: "Alejandro Santo Domingo", wikidata: Q3944751, region: global}
+  - {name: "Ricardo Salinas Pliego", wikipedia: "Ricardo Salinas Pliego", wikidata: Q664097, region: global}
+  - {name: "Emilio Azcárraga Jean", wikipedia: "Emilio Azcárraga Jean", wikidata: Q716466, region: global}
+  - {name: "Gustavo Cisneros", wikipedia: "Gustavo Cisneros", wikidata: Q1352734, region: global}
+  - {name: "Eduardo Elsztain", wikipedia: "Eduardo Elsztain", wikidata: Q5340595, region: global}
+  - {name: "Stan Shih", wikipedia: "Stan Shih", wikidata: Q716952, region: global}
+  - {name: "Terry Gou", wikipedia: "Terry Gou", wikidata: Q716830, region: global}
+  - {name: "Cheng Yu-tung", wikipedia: "Cheng Yu-tung", wikidata: Q1069911, region: global}
+  - {name: "Lee Shau-kee", wikipedia: "Lee Shau-kee", wikidata: Q716047, region: global}
+  - {name: "Henry Cheng", wikipedia: "Henry Cheng", wikidata: Q8426897, region: global}
+  - {name: "Peter Woo", wikipedia: "Peter Woo", wikidata: Q7177779, region: global}
+  - {name: "Stanley Ho", wikipedia: "Stanley Ho", wikidata: Q735458, region: global}
+  - {name: "Run Run Shaw", wikipedia: "Run Run Shaw", wikidata: Q444591, region: global}
+  - {name: "Robert Kuok", wikipedia: "Robert Kuok", wikidata: Q2121595, region: global}
+  - {name: "Quek Leng Chan", wikipedia: "Quek Leng Chan", wikidata: Q2122664, region: global}
+  - {name: "Danding Cojuangco", wikipedia: "Danding Cojuangco", wikidata: Q2191695, region: global}
+  - {name: "Henry Sy", wikipedia: "Henry Sy", wikidata: Q176679, region: global}
+  - {name: "Lucio Tan", wikipedia: "Lucio Tan", wikidata: Q716902, region: global}
+  - {name: "John Gokongwei", wikipedia: "John Gokongwei", wikidata: Q6235618, region: global}
+  - {name: "Ramon Ang", wikipedia: "Ramon Ang", wikidata: Q7289868, region: global}
+  - {name: "Sukanto Tanoto", wikipedia: "Sukanto Tanoto", wikidata: Q7635720, region: global}
+  - {name: "Anthony Salim", wikipedia: "Anthony Salim", wikidata: Q17410384, region: global}
+  - {name: "Prajogo Pangestu", wikipedia: "Prajogo Pangestu", wikidata: Q7238152, region: global}
+  - {name: "Low Tuck Kwong", wikipedia: "Low Tuck Kwong", wikidata: Q1659240, region: global}
+  - {name: "Chaleo Yoovidhya", wikipedia: "Chaleo Yoovidhya", wikidata: Q1059613, region: global}
+  - {name: "Tony Fernandes", wikipedia: "Tony Fernandes", wikidata: Q173381, region: global}
+  - {name: "Syed Mokhtar Albukhary", wikipedia: "Syed Mokhtar Albukhary", wikidata: Q7660399, region: global}
+  - {name: "Robert Budi Hartono", wikipedia: "Robert Budi Hartono", wikidata: Q2156645, region: global}
+  - {name: "Hui Ka Yan", wikipedia: "Hui Ka Yan", wikidata: Q1454895, region: global}
+  - {name: "Wang Jianlin", wikipedia: "Wang Jianlin", wikidata: Q2105413, region: global}
+  - {name: "Liu Qiangdong", wikipedia: "Liu Qiangdong", wikidata: Q8991047, region: global}
+  - {name: "Zhang Xin", wikipedia: "Zhang Xin", wikidata: Q8070360, region: global}
+  - {name: "Pan Shiyi", wikipedia: "Pan Shiyi", wikidata: Q7129681, region: global}
+  - {name: "Zong Qinghou", wikipedia: "Zong Qinghou", wikidata: Q219928, region: global}
+  - {name: "Yu Minhong", wikipedia: "Yu Minhong", wikidata: Q8059949, region: global}
+  - {name: "Wang Xing", wikipedia: "Wang Xing", wikidata: Q18235069, region: global}
+  - {name: "Cao Dewang", wikipedia: "Cao Dewang", wikidata: Q28413863, region: global}
+  - {name: "Liu Chuanzhi", wikipedia: "Liu Chuanzhi", wikidata: Q1045031, region: global}
+  - {name: "Yang Yuanqing", wikipedia: "Yang Yuanqing", wikidata: Q740364, region: global}
+  - {name: "Eric Yuan", wikipedia: "Eric Yuan", wikidata: Q44870909, region: global}
+  - {name: "Joseph Tsai", wikipedia: "Joseph Tsai", wikidata: Q18165291, region: global}
+  - {name: "Chen Tianqiao", wikipedia: "Chen Tianqiao", wikidata: Q5090908, region: global}
+  - {name: "Hiroshi Mikitani", wikipedia: "Hiroshi Mikitani", wikidata: Q5366748, region: global}
+  - {name: "Takemitsu Takizaki", wikipedia: "Takemitsu Takizaki", wikidata: Q11565122, region: global}
+  - {name: "Kazuo Inamori", wikipedia: "Kazuo Inamori", wikidata: Q982623, region: global}
+  - {name: "Taikichiro Mori", wikipedia: "Taikichiro Mori", wikidata: Q7676027, region: global}
+  - {name: "Kiichiro Toyoda", wikipedia: "Kiichiro Toyoda", wikidata: Q358556, region: global}
+  - {name: "Eiji Toyoda", wikipedia: "Eiji Toyoda", wikidata: Q1141740, region: global}
+  - {name: "Yoshiaki Tsutsumi", wikipedia: "Yoshiaki Tsutsumi", wikidata: Q352113, region: global}
+  - {name: "Iwasaki Yatarō", wikipedia: "Iwasaki Yatarō", wikidata: Q380105, region: global}
+  - {name: "Shibusawa Eiichi", wikipedia: "Shibusawa Eiichi", wikidata: Q704995, region: global}
+  - {name: "Marc Rowan", wikipedia: "Marc Rowan", wikidata: Q16194777, region: global}
+  - {name: "David Rubenstein", wikipedia: "David Rubenstein", wikidata: Q3018737, region: global}
+  - {name: "Henry Kravis", wikipedia: "Henry Kravis", wikidata: Q933721, region: global}
+  - {name: "George R. Roberts", wikipedia: "George R. Roberts", wikidata: Q1508188, region: global}
+  - {name: "Orlando Bravo", wikipedia: "Orlando Bravo", wikidata: Q32885488, region: global}
+  - {name: "Wilbur Ross", wikipedia: "Wilbur Ross", wikidata: Q8000233, region: global}
+  - {name: "Sam Zell", wikipedia: "Sam Zell", wikidata: Q363124, region: global}
+  - {name: "Donald Bren", wikipedia: "Donald Bren", wikidata: Q554822, region: global}
+  - {name: "Stephen M. Ross", wikipedia: "Stephen M. Ross", wikidata: Q7609857, region: global}
+  - {name: "Jeff Greene", wikipedia: "Jeff Greene", wikidata: Q6173954, region: global}
+  - {name: "Harold Hamm", wikipedia: "Harold Hamm", wikidata: Q1585842, region: global}
+  - {name: "Ken Langone", wikipedia: "Ken Langone", wikidata: Q6390362, region: global}
+  - {name: "Bernard Marcus", wikipedia: "Bernard Marcus", wikidata: Q2898293, region: global}
+  - {name: "Arthur Blank", wikipedia: "Arthur Blank", wikidata: Q2865008, region: global}
+  - {name: "Herb Kelleher", wikipedia: "Herb Kelleher", wikidata: Q764247, region: global}
+  - {name: "Frederick W. Smith", wikipedia: "Frederick W. Smith", wikidata: Q324086, region: global}
+  - {name: "Charles R. Schwab", wikipedia: "Charles R. Schwab", wikidata: Q1066027, region: global}
+  - {name: "Edward Johnson III", wikipedia: "Edward Johnson III", wikidata: Q382502, region: global}
+  - {name: "Julian Robertson", wikipedia: "Julian Robertson", wikidata: Q6307515, region: global}
+  - {name: "Louis Bacon", wikipedia: "Louis Bacon", wikidata: Q519582, region: global}
+  - {name: "Bruce Kovner", wikipedia: "Bruce Kovner", wikidata: Q4225801, region: global}
+  - {name: "Michael Steinhardt", wikipedia: "Michael Steinhardt", wikidata: Q3308537, region: global}
+  - {name: "Leon Cooperman", wikipedia: "Leon Cooperman", wikidata: Q16197594, region: global}
+  - {name: "Jeffrey Vinik", wikipedia: "Jeffrey Vinik", wikidata: Q6176326, region: global}
+  - {name: "Thomas Rowe Price Jr.", wikipedia: "Thomas Rowe Price Jr.", wikidata: Q11278896, region: global}
+  - {name: "Edward O. Thorp", wikipedia: "Edward O. Thorp", wikidata: Q930755, region: global}
+  - {name: "David E. Shaw", wikipedia: "David E. Shaw", wikidata: Q5233207, region: global}
+  - {name: "Israel Englander", wikipedia: "Israel Englander", wikidata: Q16120832, region: global}
+  - {name: "Cliff Asness", wikipedia: "Cliff Asness", wikidata: Q5132528, region: global}
+  - {name: "John Templeton", wikipedia: "John Templeton", wikidata: Q248767, region: global}
+  - {name: "Jesse Livermore", wikipedia: "Jesse Livermore", wikidata: Q724153, region: global}
+  - {name: "Hetty Green", wikipedia: "Hetty Green", wikidata: Q446490, region: global}
+  - {name: "Jay Gould", wikipedia: "Jay Gould", wikidata: Q709595, region: global}
+  - {name: "Russell Sage", wikipedia: "Russell Sage", wikidata: Q3453498, region: global}
+  - {name: "Collis Potter Huntington", wikipedia: "Collis Potter Huntington", wikidata: Q1109882, region: global}
+  - {name: "James J. Hill", wikipedia: "James J. Hill", wikidata: Q771991, region: global}
+  - {name: "Andrew Mellon", wikipedia: "Andrew Mellon", wikidata: Q446858, region: global}
+  - {name: "Henry Flagler", wikipedia: "Henry Flagler", wikidata: Q746530, region: global}
+  - {name: "Marshall Field", wikipedia: "Marshall Field", wikidata: Q1902746, region: global}
+  - {name: "John Wanamaker", wikipedia: "John Wanamaker", wikidata: Q921045, region: global}
+  - {name: "Levi Strauss", wikipedia: "Levi Strauss", wikidata: Q156343, region: global}
+  - {name: "Adolphus Busch", wikipedia: "Adolphus Busch", wikidata: Q214501, region: global}
+  - {name: "Harvey S. Firestone", wikipedia: "Harvey S. Firestone", wikidata: Q2985287, region: global}
+  - {name: "Charles Goodyear", wikipedia: "Charles Goodyear", wikidata: Q207667, region: global}
+  - {name: "Louis Cartier", wikipedia: "Louis Cartier", wikidata: Q2723688, region: global}
+  - {name: "Thierry Hermès", wikipedia: "Thierry Hermès", wikidata: Q3524312, region: global}
+  - {name: "Christian Dior", wikipedia: "Christian Dior", wikidata: Q159694, region: global}
+  - {name: "Adolf Dassler", wikipedia: "Adolf Dassler", wikidata: Q76751, region: global}
+  - {name: "Rudolf Dassler", wikipedia: "Rudolf Dassler", wikidata: Q61237, region: global}
+  - {name: "Roy O. Disney", wikipedia: "Roy O. Disney", wikidata: Q347432, region: global}
+  - {name: "Louis B. Mayer", wikipedia: "Louis B. Mayer", wikidata: Q319682, region: global}
+  - {name: "Samuel Goldwyn", wikipedia: "Samuel Goldwyn", wikidata: Q72579, region: global}
+  - {name: "Jack L. Warner", wikipedia: "Jack L. Warner", wikidata: Q72614, region: global}
+  - {name: "William Randolph Hearst", wikipedia: "William Randolph Hearst", wikidata: Q294931, region: global}
+  - {name: "Conrad Black", wikipedia: "Conrad Black", wikidata: Q336444, region: global}
+  - {name: "Silvio Berlusconi", wikipedia: "Silvio Berlusconi", wikidata: Q11860, region: global}
+  - {name: "Sumner Redstone", wikipedia: "Sumner Redstone", wikidata: Q725940, region: global}
+  - {name: "John C. Malone", wikipedia: "John C. Malone", wikidata: Q3181165, region: global}
+  - {name: "Barry Diller", wikipedia: "Barry Diller", wikidata: Q587455, region: global}
+  - {name: "David Geffen", wikipedia: "David Geffen", wikidata: Q115055, region: global}
+  - {name: "Dr. Dre", wikipedia: "Dr. Dre", wikidata: Q6078, region: global}
+  - {name: "Shah Rukh Khan", wikipedia: "Shah Rukh Khan", wikidata: Q9535, region: india}
+  - {name: "Natarajan Chandrasekaran", wikipedia: "Natarajan Chandrasekaran", wikidata: Q6968403, region: india}
+  - {name: "Cyrus Mistry", wikipedia: "Cyrus Mistry", wikidata: Q2038037, region: india}
+  - {name: "Noel Tata", wikipedia: "Noel Tata", wikidata: Q12779926, region: india}
+  - {name: "Dorabji Tata", wikipedia: "Dorabji Tata", wikidata: Q1243687, region: global}
+  - {name: "Walchand Hirachand", wikipedia: "Walchand Hirachand", wikidata: Q3632522, region: india}
+  - {name: "Jamnalal Bajaj", wikipedia: "Jamnalal Bajaj", wikidata: Q217098, region: global}
+  - {name: "Aditya Vikram Birla", wikipedia: "Aditya Vikram Birla", wikidata: Q4683095, region: india}
+  - {name: "Nita Ambani", wikipedia: "Nita Ambani", wikidata: Q7041178, region: india}
+  - {name: "Hari Mohan Bangur", wikipedia: "Hari Mohan Bangur", wikidata: Q29918551, region: global}
+  - {name: "Raamdeo Agrawal", wikipedia: "Raamdeo Agrawal", wikidata: Q84699029, region: india}
+  - {name: "Motilal Oswal", wikipedia: "Motilal Oswal", wikidata: Q6917704, region: india}
+  - {name: "Nimesh Kampani", wikipedia: "Nimesh Kampani", wikidata: Q16107365, region: india}
+  - {name: "Govindappa Venkataswamy", wikipedia: "Govindappa Venkataswamy", wikidata: Q3112824, region: india}
+  - {name: "Arun Firodia", wikipedia: "Arun Firodia", wikidata: Q4802087, region: india}
+  - {name: "Devi Shetty", wikipedia: "Devi Shetty", wikidata: Q5266968, region: india}
+  - {name: "Prathap C. Reddy", wikipedia: "Prathap C. Reddy", wikidata: Q4243548, region: india}
+  - {name: "Kallam Anji Reddy", wikipedia: "Kallam Anji Reddy", wikidata: Q6353527, region: india}
+  - {name: "G. V. Prasad", wikipedia: "G. V. Prasad", wikidata: Q5512521, region: india}
+  - {name: "Mallika Srinivasan", wikipedia: "Mallika Srinivasan", wikidata: Q6744189, region: india}
+  - {name: "Vinita Gupta", wikipedia: "Vinita Gupta", wikidata: Q7932577, region: india}
+  - {name: "Vandana Luthra", wikipedia: "Vandana Luthra", wikidata: Q18358179, region: india}
+  - {name: "Ritu Kumar", wikipedia: "Ritu Kumar", wikidata: Q7336835, region: india}
+  - {name: "Sabyasachi Mukherjee", wikipedia: "Sabyasachi Mukherjee", wikidata: Q7396501, region: india}

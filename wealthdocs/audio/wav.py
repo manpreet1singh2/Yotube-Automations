@@ -163,14 +163,87 @@ def split_points(x: np.ndarray, weights: Sequence[float], sr: int = SR, search: 
 
 def trim_silence(x: np.ndarray, sr: int = SR, keep: float = 0.08, thresh_db: float = -45.0) -> np.ndarray:
     """Trim leading/trailing near-silence, leaving `keep` seconds."""
+    a, b = speech_bounds(x, sr, keep, thresh_db)
+    return x[a:b]
+
+
+def speech_bounds(x: np.ndarray, sr: int = SR, keep: float = 0.08, thresh_db: float = -45.0) -> Tuple[int, int]:
     if len(x) == 0:
-        return x
+        return 0, 0
     env = energy_envelope(x, sr, hop_ms=10, smooth_ms=30)
     thr = 10 ** (thresh_db / 20)
     idx = np.nonzero(env > thr)[0]
     if len(idx) == 0:
-        return x
+        return 0, len(x)
     hop = int(0.010 * sr)
     a = max(0, idx[0] * hop - int(keep * sr))
     b = min(len(x), (idx[-1] + 1) * hop + int(keep * sr))
-    return x[a:b]
+    return a, b
+
+
+def find_gaps(x: np.ndarray, sr: int = SR, min_len: float = 0.15, thresh_db: float = -42.0):
+    """Quiet runs as (start_sample, end_sample) using a 10 ms hop envelope."""
+    hop = max(1, int(0.010 * sr))
+    env = energy_envelope(x, sr, hop_ms=10, smooth_ms=30)
+    quiet = env < 10 ** (thresh_db / 20)
+    gaps, i, n = [], 0, len(quiet)
+    while i < n:
+        if quiet[i]:
+            j = i
+            while j < n and quiet[j]:
+                j += 1
+            if (j - i) * hop >= min_len * sr:
+                gaps.append((i * hop, j * hop))
+            i = j
+        else:
+            i += 1
+    return gaps
+
+
+def align_boundaries(x: np.ndarray, weights: Sequence[float], sr: int = SR) -> List[int]:
+    """Cut points between len(weights) consecutive utterances (e.g. sentences, weights = character counts).
+
+    Candidates are the quiet gaps. All boundaries are chosen jointly (dynamic programming) so that the amount of
+    *speech* before each boundary matches the character proportion, preferring longer gaps, so an early error
+    cannot shift later boundaries. Falls back to `split_points` when there are too few gaps.
+    """
+    k = len(weights) - 1
+    if k <= 0:
+        return []
+    gaps = [g for g in find_gaps(x, sr) if g[0] > 0.1 * sr and g[1] < len(x) - 0.1 * sr]
+    if len(gaps) < k:
+        return split_points(x, weights, sr)
+    total_w = float(sum(weights))
+    # speech time before each gap
+    quiet_before, acc = [], 0
+    for a, b in gaps:
+        quiet_before.append(acc)
+        acc += b - a
+    voiced_total = (len(x) - acc) / float(sr)
+    vb = [(g[0] - quiet_before[i]) / float(sr) for i, g in enumerate(gaps)]
+    glen = [(g[1] - g[0]) / float(sr) for g in gaps]
+    exp, c = [], 0.0
+    for w in weights[:-1]:
+        c += w
+        exp.append(voiced_total * c / total_w)
+    m = len(gaps)
+    INF = 1e18
+    cost = [[INF] * m for _ in range(k)]
+    back = [[-1] * m for _ in range(k)]
+    for j in range(m):
+        cost[0][j] = ((vb[j] - exp[0]) / 1.5) ** 2 - min(glen[j], 1.5)
+    for i in range(1, k):
+        best, best_j = INF, -1
+        for j in range(m):
+            if j > 0 and cost[i - 1][j - 1] < best:
+                best, best_j = cost[i - 1][j - 1], j - 1
+            if best_j >= 0:
+                cost[i][j] = best + ((vb[j] - exp[i]) / 1.5) ** 2 - min(glen[j], 1.5)
+                back[i][j] = best_j
+    j = min(range(m), key=lambda t: cost[k - 1][t])
+    chosen = [j]
+    for i in range(k - 1, 0, -1):
+        j = back[i][j]
+        chosen.append(j)
+    chosen.reverse()
+    return [(gaps[j][0] + gaps[j][1]) // 2 for j in chosen]

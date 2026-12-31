@@ -24,8 +24,9 @@ Numbers are spelled out before synthesis (English and Hindi): `$1.2 billion`, `$
 Implemented over REST with `requests`: `POST https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent`,
 key in the `x-goog-api-key` header only, `responseModalities: ["AUDIO"]`, `speechConfig.voiceConfig.prebuiltVoiceConfig`.
 Output is 24 kHz mono 16-bit PCM (WAV or raw L16), resampled to 48 kHz. Several segments go into one request
-(`voice.gemini_batch_words`, default 330 words, paragraphs separated by blank lines) and the audio is cut back into
-segments at the quietest point near each expected boundary (sentence timings are found the same way).
+(`voice.gemini_batch_words`, default 600 words, paragraphs separated by blank lines) and the audio is cut back into
+sentences and segments by joint alignment of the quiet gaps against the character proportions (dynamic programming,
+`wav.align_boundaries`), so one wrong cut cannot shift the later ones.
 Requests are spaced 21 s apart and 429 responses are retried; a "per day" quota error ends the engine and is
 remembered for the day in `.cache/tts/gemini_blocked_<date>`.
 
@@ -44,17 +45,41 @@ What the docs say (checked 2026-12-31):
 - Community reports disagree and say the free quota was cut sharply: about 3 requests/min and 10 requests/day
   ( https://discuss.ai.google.dev/t/ai-studio-generate-speech-gemini-tts-11-3/198051 ) versus 10 RPM / 100 RPD
   (reports of 100/day even on Tier 1). Treat these as unofficial.
-- The newest docs show the Interactions API (`/v1beta/interactions`) in their examples; Google Cloud's page still
-  shows `generateContent` with `response_modalities: ["AUDIO"]`. The code uses `generateContent`. It could not be
-  tested here (no key on this machine), so the first real run is the test; if the endpoint answers 404/400 the next
-  model in `gemini.tts_models` is tried and then the whole engine fails over to Piper.
+- The newest docs show the Interactions API in their examples; Google Cloud's page still shows `generateContent`.
+  The code uses `generateContent`, which was verified live (below).
 
-Verdict: a daily video needs about 1,400 words, i.e. 4-5 requests of up to 330 words, plus re-synthesis of changed
-groups when the script is re-fitted (up to 3 rounds), so 5-15 requests a day. That fits a 100/day quota but not
-reliably a 10/day quota, and the number is not guaranteed by Google. Gemini TTS therefore stays opt-in:
-set `voice.engine_order: ["gemini", "piper"]` to try it. A failure costs nothing but a few requests; Piper takes over.
-Gemini audio is also not guaranteed to follow the text exactly; the code rejects audio shorter than half a second
-but cannot detect skipped words, so listen to the first Gemini video before enabling it permanently.
+### Live test results (2026-12-31, real key, 9 TTS requests in total)
+
+- `generateContent` on `gemini-3.8-flash-tts` works as implemented (200 on the first try; shape, voice `Charon`,
+  response `inlineData` PCM 24 kHz all as expected). The Interactions API was not needed.
+- **The model reads any instruction text aloud.** My first prompt ("Read the following ... in a steady voice ...") was
+  spoken at the start of the audio (about 12 s of it), which also shifted every split. The request now contains only
+  the narration (paragraphs separated by blank lines). A style can be set with `voice.gemini_style.<lang>`; it is
+  sent as "Say <style>:" and was not live-tested, so leave it empty unless you listen first.
+- English batch of 301 words (10 segments): 30 s request time, 112 s of audio. Hindi batch of 325 words: 17 s,
+  104 s of audio. Long English batch of 659 words (22 segments): 40 s, 226 s of audio. Hindi is accepted with the
+  same request shape.
+- Split check (no ears, so by proportion): per-segment words/min after cutting, worst deviation from the median:
+  English 15 % (median 167 wpm), Hindi 22 % (median 203 wpm), long English 23 % (median 187 wpm). Cuts always fall in
+  silent gaps of at least 0.15 s, so they never slice a word; the deviation is the model's own pace variation
+  between sentences, not misplaced boundaries. A single 30-word segment requested alone ran at 163 wpm.
+- Rate limits: the responses carry no rate-limit headers and no request hit a 429, so the real quota was not
+  observed (I did not try to exhaust it). The 9 requests succeeded within about 25 minutes while another job used
+  the same key for text. The daily number remains unknown; community reports range from 10 to 100 per day.
+- Speaking rates measured on the fixture scripts, clip length including pauses (words per minute):
+  Gemini EN 154, HI 179; Piper EN 176, HI 162. Raw speech only: Gemini EN 167, HI 203; Piper EN 184, HI 168.
+  Both engines are faster than the 150/135 first estimates; `voice.words_per_minute_by_engine` holds the measured
+  values and `voice.words_per_minute` keeps its meaning. The pipeline measures real audio anyway.
+- Samples to compare by ear: `work/samples/voice/gemini_en.wav`, `gemini_hi.wav`, `piper_en.wav`, `piper_hi.wav`
+  (same 10 fixture segments; `gemini_*_raw.wav` is the uncut model output).
+
+Verdict: a daily video needs 3 requests of up to 600 words, plus re-synthesis of changed groups when the script is
+re-fitted (up to 3 rounds): typically 3-6, worst case about 12 requests a day. That fits a 100/day quota but not a
+10/day quota, and Google does not publish the number. A mid-video failure is handled: the whole video is redone with
+Piper (covered by `test_engine_failure_part_way_redoes_everything_with_next_engine`) and a quota error is remembered
+for the day. Even so, `engine_order` stays `["piper"]`: with an unproven quota Gemini would voice some days and
+Piper others, which gives the channel an inconsistent narrator, and I cannot judge by ear that Gemini is better.
+Switch to `["gemini", "piper"]` after listening to the samples and watching a week of quota behaviour.
 
 ### 2. Piper (default, guaranteed)
 
@@ -136,3 +161,54 @@ At 640x360 the same job takes 3.2 s. Linear extrapolation to 9 minutes gives abo
 The GitHub runner has 4 shared vCPUs; `zoompan` is single-threaded and x264 scales with cores, so allow 3-4x slower,
 and real photographs encode slower than these gradients (allow another 1.5x): estimated 10-14 minutes for a
 9-minute video, comfortably under 40. Piper narration for 1,400 words takes under 2 minutes including model load.
+
+## Reliability and polish pass (2026-12-31)
+
+**Preflight:** `wealthdocs.video.self_test(cfg)` and `wealthdocs.audio.self_test(cfg, ("en", "hi"))` each return a
+list of `Check` and never raise. Video: ffmpeg/ffprobe found, version, every filter and encoder the render uses,
+fonts, free disk, and a real 1-frame `ass` render of Latin and Devanagari text. Audio: numpy/onnxruntime/piper
+import, voice download and verification, one real synthesis per language.
+
+**Bad inputs never fail the render.** Pictures go through `load_still`: CMYK, greyscale, 16-bit, palette, alpha
+(flattened on navy), animated GIF/WebP (first frame), EXIF rotation, 8000x6000 photos (shrunk to 4096 px), tiny
+photos, extreme panoramas/portraits (fitted over a blurred copy). Corrupt, zero-byte, blank or near-black files and
+undecodable videos are dropped; the segment's other visuals take the time, or a branded fallback frame is used. If
+ffmpeg itself fails on a segment it is retried with one still, then with the fallback frame. Everything dropped is
+written to `render_notes.json` next to the MP4 and verify() reports it as the non-blocking check
+`visual_fallbacks_used`. A segment never gets visuals shorter than 1.5 s (extra assets are ignored for short
+segments). Emoji and control characters are stripped from captions and speech; quotes, backslashes, braces, colons,
+percent signs and newlines are safe in ASS. Paths with spaces and non-ASCII characters work (tested).
+Piper sentences that fail are retried as plain letters and finally replaced by a pause, so one odd sentence cannot
+stop the video. Drills: `tests/test_video_drills.py`.
+
+**Sync:** audio is laid on the same frame grid as the video (every clip padded to whole frames, sample positions
+rounded once from the absolute frame number), so nothing accumulates. Measured with 50 segments of awkward lengths
+(61 s file, tone onsets decoded from the final MP4): error 2.0 ms at the first segment, 2.7 ms at the last (AAC
+priming only), frame count equals the plan. `work/mock-en/video` (8.6 min): MP4 length equals narration length
+(515.6 s). verify() also compares the video and audio stream durations when ffprobe is present (`audio_video_in_sync`).
+
+**Ubuntu 24.04 (ffmpeg 6.1) compatibility:** the render uses only filters and options present since ffmpeg 4.x
+(`ass` with `fontsdir` and `shaping`, `zoompan`, `xfade` (4.3), `overlay`, `loudnorm`, `alimiter`, `boxblur`,
+`-stream_loop`, `concat` demuxer); it does not use `-/filter_complex`, `-fps_mode` or other newer options (tests use
+`-fps_mode` and `-display_rotation` only to make inputs and tolerate their absence). The self-test checks
+the filter and encoder list of whatever ffmpeg is installed. Fonts are loaded from `assets/fonts` via `fontsdir`
+(libass), so no system fonts are needed. Piper on Python 3.12 Linux x86_64: `piper-tts` 1.9.3 ships a
+`cp39-abi3-manylinux_2_17_x86_64` wheel (bundles espeak-ng data), `onnxruntime` 1.32 has a `cp312 manylinux_2_28_x86_64`
+wheel, `numpy` 2.x has `cp312` wheels. Voice files are downloaded from Hugging Face with a 15 s connect / 90 s read
+timeout, 4 attempts, and verified by size and md5 (known values for the two default voices, Content-Length for others).
+
+**Resources:** pieces are deleted after the concat, canvases/narration/intermediate files after the final mux
+(`video.keep_intermediates: true` keeps them); x264 threads capped at 4 (`video.threads`); every ffmpeg call has a hard
+timeout (pieces 300 s + 12 s per second of video, concat/mux/audio 900 s) and a hung process is killed and reported.
+
+**Look:** stills alternate six moves in a running count across the whole film (zoom in, pan right, zoom out, pan
+left, zoom in drifting up, zoom in drifting right); soft gradient under the captions and behind the top labels;
+Devanagari captions and labels are scaled 1.2x so they look the same size as Latin ones; a thin gold progress bar
+along the bottom edge; an attribution chip ("Photo: author / licence") on third-party pictures whose licence is not
+public domain/CC0 while they are on screen; intro with the title, the subject and the channel name over a darkened,
+blurred first picture; outro with image credits, a one-line takeaway (first sentence of the last conclusion/lessons
+segment) and the pointer to the description. No background music: a procedurally generated bed was not added because
+I cannot judge by ear that it sounds acceptable, so the default (and only) setting is none.
+
+**Pace:** Piper `piper_length_scale` is 1.25 (en) and 1.24 (hi); measured on the fixture scripts, clip length including
+pauses, 153.2 wpm English and 143.0 wpm Hindi (was 176 / 162 at 1.0). `voice.words_per_minute` is 153 / 143.

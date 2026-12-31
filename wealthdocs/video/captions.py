@@ -26,7 +26,9 @@ OUTRO = {
            "note": "\u0938\u092d\u0940 \u0938\u094d\u0930\u094b\u0924\u094b\u0902 \u0915\u0940 \u0938\u0942\u091a\u0940 \u0935\u093f\u0935\u0930\u0923 \u092e\u0947\u0902 \u0939\u0948",
            "thanks": "\u0926\u0947\u0916\u0928\u0947 \u0915\u0947 \u0932\u093f\u090f \u0927\u0928\u094d\u092f\u0935\u093e\u0926"},
 }
-MAX_LINE = {"en": 42, "hi": 34}
+MAX_LINE = {"en": 42, "hi": 32}
+# Devanagari has a smaller x-height than Latin at the same point size; scale it up so both look the same size.
+HI_SCALE = 1.2
 
 
 @dataclass
@@ -99,7 +101,8 @@ def build_cues(script: Script, clips: Sequence[AudioClip], plan: Plan) -> List[C
     for seg, start in zip(script.segments, plan.starts):
         clip = by_seg[seg.index]
         for sent in _sentences_of(clip, seg.narration, script.language):
-            chunks = split_chunks(sent["text"], script.language)
+            from ..audio.text import clean_text
+            chunks = split_chunks(clean_text(sent["text"]), script.language)
             if not chunks:
                 continue
             weights = [max(1, len(c)) for c in chunks]
@@ -162,10 +165,12 @@ _LATIN_RUN = re.compile(r"[A-Za-z][A-Za-z0-9 .'&\-]*[A-Za-z0-9]|[A-Za-z]|[\u2014
 
 
 def _esc(text: str, devanagari: bool = False) -> str:
+    from ..audio.text import _CTRL, _EMOJI
+    text = _CTRL.sub(" ", _EMOJI.sub("", text.replace("\r", "")))
     text = text.replace("\\", "\u29f5").replace("{", "(").replace("}", ")")
     if devanagari:
         # the Devanagari font has no Latin letters or typographic dashes: switch font for those runs explicitly
-        text = _LATIN_RUN.sub(lambda m: "{\\fnNoto Sans}%s{\\fnNoto Sans Devanagari}" % m.group(0), text)
+        text = _LATIN_RUN.sub(lambda m: "{\\fnNoto Sans\\fscx90\\fscy90}%s{\\fnNoto Sans Devanagari\\fscx100\\fscy100}" % m.group(0), text)
     return text.replace("\n", "\\N")
 
 
@@ -177,10 +182,11 @@ class AssBuilder:
         self.events: List[str] = []
         s = height / 1080.0
         self.s = s
+        k = HI_SCALE if self.deva else 1.0
 
         def style(name, size, primary, outline_c, back, outline, shadow, align, mv, ml=0, mr=0, border=1, bold=-1):
             return ("Style: %s,%s,%d,%s,&H000000FF,%s,%s,%d,0,0,0,100,100,0,0,%d,%.1f,%.1f,%d,%d,%d,%d,1" % (
-                name, self.font, round(size * s), primary, outline_c, back, bold, border, outline * s, shadow * s,
+                name, self.font, round(size * k * s), primary, outline_c, back, bold, border, outline * s, shadow * s,
                 align, round(ml * s), round(mr * s), round(mv * s)))
 
         self.styles = [
@@ -190,6 +196,8 @@ class AssBuilder:
             style("Title", 78, "&H00FFFFFF", "&H00000000", "&H96000000", 3.0, 2.0, 5, 0, 160, 160),
             style("Sub", 40, "&H00DCC8A0", "&H00000000", "&H96000000", 2.0, 1.0, 5, 0, 160, 160, bold=0),
             style("CardTitle", 56, "&H00FFFFFF", "&H00000000", "&H96000000", 2.5, 1.0, 5, 0, 160, 160),
+            style("Chip", 24, "&H00F0F0F0", "&H00000000", "&H00000000", 6, 0, 3, 16, 24, 24, border=3, bold=0),
+            style("Takeaway", 52, "&H00FFFFFF", "&H00000000", "&H96000000", 2.5, 1.0, 5, 0, 200, 200),
             style("Credit", 30, "&H00E6E6E6", "&H00000000", "&H96000000", 1.5, 0.5, 5, 0, 160, 160, bold=0),
         ]
 
@@ -207,6 +215,14 @@ class AssBuilder:
         s = self.s
         self.events.append("Dialogue: 0,%s,%s,%s,,0,0,0,,{\\an5\\pos(%d,%d)\\fad(%d,%d)}%s" % (
             _ass_time(start), _ass_time(end), style, round(x), round(y * s), fade[0], fade[1], _esc(text, self.deva)))
+
+    def add_bar(self, duration: float, p0: float, p1: float) -> None:
+        """Thin gold progress bar along the bottom edge: grows from p0 to p1 (fractions of the whole film)."""
+        h = max(2, int(round(5 * self.s)))
+        w = self.w
+        self.events.append(
+            "Dialogue: 5,%s,%s,Caption,,0,0,0,,{\\an7\\pos(0,%d)\\bord0\\shad0\\1c&H3CB4E8&\\1a&H50&\\fscx%.2f\\t(0,%d,\\fscx%.2f)\\p1}m 0 0 l %d 0 l %d %d l 0 %d{\\p0}" % (
+                _ass_time(0), _ass_time(duration), self.h - h, p0 * 100, int(duration * 1000), p1 * 100, w, w, h, h))
 
     def render(self) -> str:
         head = ("[Script Info]\nScriptType: v4.00+\nPlayResX: %d\nPlayResY: %d\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n"

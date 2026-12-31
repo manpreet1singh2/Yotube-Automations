@@ -301,6 +301,19 @@ def test_mock_mode_is_deterministic(tmp_path):
 
 
 # ---- pack, with a fake remote client ----------------------------------------------------------
+def fake_links_and_categories(params):
+    """Answers the extra Wikipedia queries used to find a person's companies."""
+    if params.get("prop") == "links":
+        return {"query": {"pages": [{"title": params["titles"], "links": [{"title": "Berkshire Hathaway"},
+                                                                          {"title": "Omaha, Nebraska"}]}]}}
+    if params.get("prop") == "categories":
+        cats = {"Berkshire Hathaway": ["Category:Companies listed on the New York Stock Exchange"],
+                "Omaha, Nebraska": ["Category:Cities in Nebraska"]}
+        return {"query": {"pages": [{"title": t, "categories": [{"title": c} for c in cats.get(t, [])]}
+                                    for t in params["titles"].split("|")]}}
+    return None
+
+
 class RemoteLike:
     """Serves fixtures but pretends to be online (page_html and search available)."""
     mock = False
@@ -314,7 +327,7 @@ class RemoteLike:
         raise RuntimeError("search disabled")
 
     def wikipedia(self, params):
-        return self.inner.wikipedia(params)
+        return fake_links_and_categories(params) or self.inner.wikipedia(params)
 
     def wikidata(self, params):
         return self.inner.wikidata(params)
@@ -329,14 +342,14 @@ class RemoteLike:
 
 
 LONG_PAGE = "<html><body><nav>menu</nav><article>%s</article><footer>foot</footer></body></html>" % "".join(
-    "<p>%s</p>" % (("Paragraph %d has plenty of readable words about the topic to pass the length test. " % i) * 3)
+    "<p>%s</p>" % (("Paragraph %d has plenty of readable words about Warren Buffett to pass the length test. " % i) * 3)
     for i in range(12))
 
 
 def test_documentary_pack_with_news_text_and_paywall_respected():
     cfg = load()
-    good = item("Buffett gives away more shares", "BBC", url="https://www.bbc.co.uk/news/x")
-    paywalled = item("Buffett letter analysed", "NYT", url="https://www.nytimes.com/2026/12/30/buffett.html",
+    good = item("Warren Buffett gives away more shares", "BBC", url="https://www.bbc.co.uk/news/x")
+    paywalled = item("Warren Buffett letter analysed", "NYT", url="https://www.nytimes.com/2026/12/30/buffett.html",
                      summary="Summary from the feed.")
     t = Topic("documentary", "en", "documentary-warren-buffett", "t", "Warren Buffett", wikipedia_title="Warren Buffett",
               wikidata_id="Q47213", news=[good, paywalled])
@@ -351,8 +364,9 @@ def test_documentary_pack_with_news_text_and_paywall_respected():
 
 def test_opportunity_pack_uses_llm_concepts_and_official_data():
     cfg = load()
-    news = [item("Rooftop solar push", "Mint", summary="x " * 30), item("Solar prices fall", "BBC", summary="y " * 30),
-            item("Solar jobs rise", "CNBC", summary="z " * 30)]
+    news = [item("Rooftop solar push", "Mint", summary="Households install panels as subsidies widen across states, and installers report long waiting lists for rooftop systems in several cities."),
+            item("Solar prices fall", "BBC", summary="Module costs dropped sharply this year on oversupply from China, which analysts say will keep prices low through next year."),
+            item("Solar jobs rise", "CNBC", summary="Installers report record hiring in the renewable sector as utilities add capacity and training programmes expand quickly.")]
     t = Topic("opportunity", "en", "opportunity-solar-and-renewable-energy", "t", "Solar and renewable energy",
               news=news)
     llm = FakeLLM({"concepts": [{"name": "Artificial intelligence", "type": "concept",
@@ -420,3 +434,430 @@ def test_readable_text_extracts_article_and_rejects_stubs_and_gated_pages():
     gated = LONG_PAGE.replace("<html>", '<html><script>{"isAccessibleForFree": "False"}</script>')
     assert article.readable_text(gated) == ""
     assert article.is_paywalled("https://www.wsj.com/a") and not article.is_paywalled("https://www.bbc.co.uk/a")
+
+
+# ======================================================================================
+# Failure drills (all offline)
+# ======================================================================================
+import base64
+import json
+
+import requests
+
+from wealthdocs.research import errors, evidence, net
+from wealthdocs.research.pack import _news_source, _Builder
+
+
+def http_error(status):
+    resp = requests.Response()
+    resp.status_code = status
+    return requests.HTTPError("HTTP %s" % status, response=resp)
+
+
+class BrokenWiki(RemoteLike):
+    def __init__(self, exc, **kw):
+        super().__init__(**kw)
+        self.exc = exc
+
+    def wikipedia(self, params):
+        raise self.exc
+
+    def wikidata(self, params):
+        raise self.exc
+
+
+def buffett_topic(**kw):
+    base = dict(kind="documentary", language="en", slug="documentary-warren-buffett", title="t",
+                subject="Warren Buffett", wikipedia_title="Warren Buffett", wikidata_id="Q47213")
+    base.update(kw)
+    return Topic(**base)
+
+
+@pytest.mark.parametrize("exc", [http_error(429), http_error(503), requests.Timeout("slow"),
+                                 requests.ConnectionError("dns")])
+def test_wikipedia_outage_raises_sources_down(exc):
+    with pytest.raises(errors.SourcesDown):
+        build_pack(load(), None, buffett_topic(), client=BrokenWiki(exc))
+
+
+def test_wikipedia_404_or_missing_page_is_subject_failed():
+    with pytest.raises(errors.SubjectFailed):
+        build_pack(load(), None, buffett_topic(wikipedia_title="No Such Page", subject="No Such Page",
+                                               wikidata_id=""), client=RemoteLike())
+    with pytest.raises(errors.SubjectFailed):
+        build_pack(load(), None, buffett_topic(), client=BrokenWiki(http_error(404)))
+
+
+class Scripted(RemoteLike):
+    def __init__(self, pages, entities=None):
+        super().__init__()
+        self.page_map, self.entity_map = pages, entities
+
+    def wikipedia(self, params):
+        extra = fake_links_and_categories(params)
+        if extra:
+            return extra
+        out = []
+        for t in params["titles"].split("|"):
+            if t in self.page_map:
+                out.append(self.page_map[t])
+            else:
+                out.append({"title": t, "missing": True})
+        return {"query": {"pages": out}}
+
+    def wikidata(self, params):
+        if self.entity_map is None:
+            return self.inner.wikidata(params)
+        return {"entities": {q: self.entity_map.get(q, {"id": q, "missing": ""}) for q in params["ids"].split("|")}}
+
+
+def fixture_page(name):
+    return json.loads((FIX / name).read_text(encoding="utf-8"))["query"]["pages"][0]
+
+
+def test_disambiguation_page_is_rejected():
+    page = dict(fixture_page("wikipedia_Warren_Buffett.json"), title="Warren Buffett", pageprops={"disambiguation": ""})
+    client = Scripted({"Warren Buffett": page}, entities={})
+    with pytest.raises(errors.SubjectFailed):
+        build_pack(load(), None, buffett_topic(wikidata_id=""), client=client)
+
+
+def test_page_for_a_different_person_is_rejected():
+    page = dict(fixture_page("wikipedia_Warren_Buffett.json"))
+    page["pageprops"] = {"wikibase_item": "Q999999"}  # another person with a similar name
+    with pytest.raises(errors.SubjectFailed):
+        build_pack(load(), None, buffett_topic(), client=Scripted({"Warren Buffett": page}))
+
+
+def test_renamed_page_is_followed_through_wikidata_sitelink():
+    page = fixture_page("wikipedia_Warren_Buffett.json")
+    news = [item("Warren Buffett donates shares", "BBC", summary="Warren Buffett donated another block of Berkshire shares to family foundations on Tuesday, filings show. " * 2),
+            item("Warren Buffett letter reviewed", "Mint", summary="Analysts at three banks reviewed the annual Warren Buffett shareholder letter line by line and flagged cash levels. " * 2)]
+    client = Scripted({"Warren Buffett": page, "Berkshire Hathaway": fixture_page("wikipedia_Berkshire_Hathaway.json")})
+    pack = build_pack(load(), None, buffett_topic(wikipedia_title="Warren Edward Buffett (old title)", subject="Warren Edward Buffett",
+                                                  news=news), client=client)
+    assert pack.sources[0].title == "Warren Buffett"
+
+
+@pytest.mark.parametrize("entity", [
+    {"id": "Q47213", "claims": {"P569": [{"mainsnak": {"snaktype": "value", "datavalue": {"value": "not-a-dict"}}}],
+                                "P2218": [{"mainsnak": {"snaktype": "value", "datavalue": {"value": {"amount": None}}}},
+                                          {"mainsnak": {"snaktype": "somevalue"}}, {"bad": 1}, "junk"],
+                                "P108": [{"mainsnak": {"snaktype": "value", "datavalue": {"value": 7}}}],
+                                "P19": "not-a-list"}},
+    {"id": "Q47213"}, {"id": "Q47213", "claims": None}, {"id": "Q47213", "missing": ""}, {}])
+def test_malformed_wikidata_never_crashes(entity):
+    class C:
+        def wikidata(self, params):
+            return {"entities": {"Q47213": entity}}
+    facts = wiki.fetch_person_facts(C(), "Q47213")
+    assert facts is None or isinstance(facts["facts"], list)
+
+
+def test_missing_wikidata_degrades_but_needs_enough_sources():
+    news = [item("Warren Buffett donates shares", "BBC", summary="Warren Buffett donated another block of Berkshire shares to family foundations on Tuesday, filings show. " * 2),
+            item("Warren Buffett letter reviewed", "Mint", summary="Analysts at three banks reviewed the annual Warren Buffett shareholder letter line by line and flagged cash levels. " * 2)]
+    client = Scripted({"Warren Buffett": fixture_page("wikipedia_Warren_Buffett.json")}, entities={})
+    pack = build_pack(load(), None, buffett_topic(news=news), client=client)
+    assert len(pack.sources) == 3 and not pack.data_points
+    with pytest.raises(errors.SubjectFailed):  # Wikipedia alone is not enough evidence
+        build_pack(load(), None, buffett_topic(), client=client)
+
+
+def test_all_feeds_down_returns_empty_and_documentary_still_works(tmp_path):
+    feeds = tmp_path / "feeds.yaml"
+    feeds.write_text(yaml.safe_dump({"feeds": [{"name": "A", "url": "http://a.example/rss"},
+                                               {"name": "G", "url": "http://g.example/rss", "aggregator": True}]}))
+    cfg = Config({"research": {"feeds_file": "feeds.yaml"}}, root=tmp_path)
+    client = FeedClient({"http://a.example/rss": RuntimeError("down"), "http://g.example/rss": http_error(429)})
+    newsmod.AGGREGATOR_DELAY = 0
+    assert fetch_news(cfg, client=client) == []
+    assert newsmod.last_fetch["failed"] == 2 and newsmod.last_fetch["feeds"] == 2
+    live = load()
+    h = make_history(tmp_path)
+    assert select_topic(live, None, h, dt.date(2026, 12, 31), "documentary", "en", []).subject
+    with pytest.raises(errors.SourcesDown):
+        select_topic(live, None, h, dt.date(2026, 12, 31), "opportunity", "en", [])
+
+
+def test_google_news_429_does_not_lose_other_feeds(tmp_path):
+    feeds = tmp_path / "feeds.yaml"
+    feeds.write_text(yaml.safe_dump({"feeds": [
+        {"name": "BBC", "publisher": "BBC", "url": "http://bbc.example/rss"},
+        {"name": "G1", "url": "http://g1.example/rss", "aggregator": True},
+        {"name": "G2", "url": "http://g2.example/rss", "aggregator": True}]}))
+    cfg = Config({"research": {"feeds_file": "feeds.yaml", "max_news_age_days": 10 ** 5}}, root=tmp_path)
+    client = FeedClient({"http://bbc.example/rss": (FIX / "rss_bbc.xml").read_bytes(),
+                         "http://g1.example/rss": http_error(429), "http://g2.example/rss": http_error(429)})
+    newsmod.AGGREGATOR_DELAY = 0
+    assert len(fetch_news(cfg, client=client, now=dt.datetime(2030, 1, 1, tzinfo=dt.timezone.utc))) == 3
+    assert newsmod.last_fetch["failed"] == 2
+
+
+def test_no_supported_theme_is_notopic(tmp_path):
+    news = [item("Gold rises", "BBC"), item("Startup funding falls", "Mint"), item("Rate cut hopes", "CNBC")]
+    with pytest.raises(errors.NoTopic):
+        select_topic(load(), None, make_history(tmp_path), dt.date(2026, 12, 31), "opportunity", "en", news)
+
+
+def test_error_types_are_distinct():
+    assert issubclass(errors.SubjectFailed, errors.ResearchError)
+    assert not issubclass(errors.SourcesDown, errors.SubjectFailed)
+    assert not issubclass(errors.NoTopic, errors.SubjectFailed)
+
+
+# ---- article fetching drills ------------------------------------------------------------------
+class FakeResponse:
+    def __init__(self, status=200, ctype="text/html; charset=utf-8", body=b"", headers=None):
+        self.status_code, self.body = status, body
+        self.headers = {"Content-Type": ctype}
+        self.headers.update(headers or {})
+        self.closed = False
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise http_error(self.status_code)
+
+    def iter_content(self, size):
+        for i in range(0, len(self.body), size):
+            yield self.body[i:i + size]
+
+    def close(self):
+        self.closed = True
+
+
+class FakeSession:
+    def __init__(self, responses):
+        self.responses = responses
+
+    def get(self, url, **kw):
+        value = self.responses[url]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+
+def test_pdf_is_not_read_and_huge_pages_are_capped(monkeypatch):
+    big = b"<p>" + b"x" * 5_000_000
+    sess = FakeSession({"http://a/pdf": FakeResponse(ctype="application/pdf", body=b"%PDF-1.7"),
+                        "http://a/big": FakeResponse(body=big)})
+    monkeypatch.setattr(net, "session", lambda: sess)
+    assert net.fetch_page_bytes("http://a/pdf")[1] == b""
+    assert len(net.fetch_page_bytes("http://a/big", max_bytes=200000)[1]) == 200000
+    with pytest.raises(requests.HTTPError):
+        sess.responses["http://a/404"] = FakeResponse(status=404)
+        net.fetch_page_bytes("http://a/404")
+
+
+def test_wrong_encodings_decode_without_error():
+    assert "café" in net.decode_html("<html>café</html>".encode("cp1252"))
+    assert "café" in net.decode_html('<meta charset="iso-8859-1">café'.encode("latin-1"))
+    assert "é" in net.decode_html("é".encode("utf-8"), "utf-8")
+    assert isinstance(net.decode_html(b"\xff\xfe\x00bad", "no-such-charset"), str)
+
+
+def test_robots_unreachable_or_forbidden_means_do_not_fetch(monkeypatch):
+    net._robots_cache.clear()
+    sess = FakeSession({"http://down.example/robots.txt": requests.ConnectionError("x"),
+                        "http://err.example/robots.txt": FakeResponse(status=503, ctype="text/plain"),
+                        "http://none.example/robots.txt": FakeResponse(status=404, ctype="text/plain")})
+    for r in sess.responses.values():
+        if isinstance(r, FakeResponse):
+            r.text = ""
+    monkeypatch.setattr(net, "session", lambda: sess)
+    assert not net.robots_allowed("http://down.example/a")
+    assert not net.robots_allowed("http://err.example/a")
+    assert net.robots_allowed("http://none.example/a")  # no robots.txt = no restrictions
+    net._robots_cache.clear()
+
+
+class PageClient:
+    def __init__(self, page):
+        self.page = page
+
+    def page_html(self, url, max_bytes=0):
+        if isinstance(self.page, Exception):
+            raise self.page
+        return self.page
+
+
+@pytest.mark.parametrize("page", [
+    None, requests.ReadTimeout("slow"), http_error(500),
+    "<html><body><h1>404 Not Found</h1><p>The page you requested could not be found.</p></body></html>",
+    "<html><body><p>Subscribe to keep reading this premium article.</p></body></html>",
+    "\x00\x01 binary \ufffd\ufffd garbage",
+])
+def test_bad_article_fetches_fall_back_to_the_rss_summary(page):
+    b = _Builder("2026-12-31")
+    it = item("Warren Buffett sells stock", "BBC", url="https://www.bbc.co.uk/x",
+              summary="Warren Buffett's firm sold shares, filings show, in a move watched by investors.")
+    _news_source(PageClient(page), b, it, True, ["Warren Buffett"])
+    assert len(b.sources) == 1 and b.sources[0].text.endswith("watched by investors.")
+
+
+def test_junk_lines_removed_from_articles():
+    junk = ("<article><p>We use cookies to improve your experience. Accept all cookies.</p><p>Subscribe to our "
+            "newsletter</p>" + "".join("<p>Real reporting sentence number %d about the company and its owner "
+                                       "and what happened next in the market today.</p>" % i for i in range(12)) +
+            "<p>Copyright 2026 All rights reserved</p></article>")
+    text = article.readable_text("<html><body>%s</body></html>" % junk)
+    assert "cookies" not in text and "newsletter" not in text and "Copyright" not in text and "Real reporting" in text
+
+
+def test_article_published_date_extracted():
+    page = '<html><head><meta property="article:published_time" content="2026-12-28T09:00:00Z"></head></html>'
+    assert article.published_date(page) == "2026-12-28"
+    assert article.published_date('<script>{"datePublished":"2026-11-02T10:00:00+05:30"}</script>') == "2026-11-02"
+    assert article.published_date("<html></html>") == ""
+
+
+# ---- evidence quality ---------------------------------------------------------------------------
+def test_news_about_a_similar_name_is_not_attached():
+    t = buffett_topic(news=[
+        item("Warren Buffett exits a bank stake", "BBC", summary="Filings show Warren Buffett trimmed holdings " * 3),
+        item("Jimmy Buffett estate settles", "CNN", summary="The singer Jimmy Buffett left an estate " * 3),
+        item("Warren Buffet fan club meets", "Mint", summary="A tribute event " * 5)])
+    pack = build_pack(load(), None, t, client=RemoteLike())
+    titles = [s.title for s in pack.sources]
+    assert "Warren Buffett exits a bank stake" in titles
+    assert "Jimmy Buffett estate settles" not in titles and "Warren Buffet fan club meets" not in titles
+
+
+def test_article_that_never_mentions_the_subject_uses_summary_only():
+    other = LONG_PAGE.replace("Warren Buffett", "Someone Else")
+    it = item("Warren Buffett letter", "BBC", url="https://www.bbc.co.uk/n",
+              summary="Warren Buffett wrote a letter to shareholders, according to the filing.")
+    b = _Builder("2026-12-31")
+    _news_source(PageClient(other), b, it, True, ["Warren Buffett"])
+    assert "Someone Else" not in b.sources[0].text
+
+
+def test_syndicated_copies_and_foreign_text_are_dropped():
+    b = _Builder("2026-12-31")
+    story = "Reserve Bank governor said rates would stay on hold while inflation stays high this quarter, officials said."
+    b.add("RBI holds rates steady as inflation stays high", "http://a/1", "Mint", "news", story)
+    b.add("RBI holds rates steady as inflation stays high - Reuters", "http://b/2", "Yahoo", "news", story + " Extra.")
+    b.add("RBI keeps repo rate unchanged amid high inflation", "http://c/3", "BBC", "news", story)
+    b.add("भारतीय रिज़र्व बैंक ने दरें स्थिर रखीं", "http://d/4", "Dainik", "news", "भारतीय रिज़र्व बैंक ने आज दरें स्थिर रखने का फैसला किया " * 3)
+    assert [s.url for s in b.sources] == ["http://a/1"]
+    assert evidence.is_english("Plain English text about markets and the economy today in the city.")
+    assert not evidence.is_english("भारतीय रिज़र्व बैंक ने आज दरें स्थिर रखने का फैसला किया")
+
+
+def test_allegation_news_is_labelled_unproven_with_source_and_date():
+    b = _Builder("2026-12-31")
+    it = item("Regulator probes Warren Buffett deal over fraud allegations", "BBC", "2026-12-29",
+              summary="Warren Buffett denies the allegations, the regulator said in a statement released on Monday.")
+    _news_source(PageClient(None), b, it, False, ["Warren Buffett"])
+    text = b.sources[0].text
+    assert text.startswith("NOTE: this report concerns allegations") and "BBC" in text and "2026-12-29" in text
+    assert b.sources[0].published == "2026-12-29"
+    plain = item("Warren Buffett buys energy stake", "BBC", "2026-12-29", summary="He bought it today, filings show.")
+    assert not evidence.is_allegation(plain.title, plain.summary)
+
+
+def test_person_in_news_only_for_allegations_is_not_a_timely_pick(tmp_path):
+    cfg, h = load(), make_history(tmp_path)
+    scandal = [item("Gautam Adani faces fraud allegations, probe widens", "BBC"),
+               item("Gautam Adani accused in new lawsuit", "Mint")]
+    t = select_topic(cfg, None, h, dt.date(2026, 12, 31), "documentary", "en", scandal)
+    assert "Gautam" not in t.reason or "not in today's headlines" in t.reason
+    mixed = scandal + [item("Gautam Adani opens new solar plant", "CNBC")]
+    t2 = select_topic(cfg, None, h, dt.date(2026, 12, 31), "documentary", "en", mixed)
+    assert t2.subject == "Gautam Adani" and "ALLEGATION" in t2.reason
+
+
+def test_ambiguous_names_need_business_context():
+    people = {p["name"]: p for p in load_people(load())}
+    news = [item("Michael Jordan scores 40 in classic replay", "ESPN"),
+            item("Michael Jordan sells Hornets stake in billionaire deal", "BBC")]
+    hits = news_mentions(people["Michael Jordan"], news)
+    assert [n.publisher for n in hits] == ["BBC"]
+
+
+def test_google_news_links_decoded_only_when_embedded():
+    url = base64.urlsafe_b64encode(b"\x08\x13\"\x47https://www.bbc.com/news/business-1\xd2\x01\x00").decode().rstrip("=")
+    assert newsmod.resolve_google_link("https://news.google.com/rss/articles/%s?oc=5" % url) == \
+        "https://www.bbc.com/news/business-1"
+    opaque = "https://news.google.com/rss/articles/CBMi2AFBVV95cUxQ?oc=5"
+    assert newsmod.resolve_google_link(opaque) == opaque
+    assert newsmod.resolve_google_link("https://example.com/a") == "https://example.com/a"
+
+
+def test_encyclopedia_sources_have_no_published_date():
+    pack = build_pack(load(mock=True), None, buffett_topic())
+    assert all(s.published == "" for s in pack.sources if s.kind in ("encyclopedia", "data"))
+    assert all(s.retrieved for s in pack.sources)
+
+
+def test_stub_news_sources_are_capped():
+    b = _Builder("2026-12-31")
+    for i in range(6):
+        b.add("Headline %d about solar energy storage " % i + "x%d" % i, "http://h/%d" % i, "P%d" % i, "news",
+              "Headline %d about solar energy storage x%d" % (i, i))
+    b.add("Wiki A", "http://w/a", "Wikipedia", "encyclopedia", "a" * 500)
+    b.add("Wiki B", "http://w/b", "Wikipedia", "encyclopedia", "b" * 500)
+    pack = b.finish(Topic("opportunity", "en", "s", "t", "s"), 3)
+    assert len([s for s in pack.sources if s.kind == "news"]) == 2
+
+
+# ---- variety ----------------------------------------------------------------------------------
+def test_near_synonym_themes_are_treated_as_recent():
+    assert themes.is_recent_theme("ai-data-centers", "AI data centers and computing power",
+                                  ["opportunity-data-centre-boom"])
+    assert themes.is_recent_theme("", "Data centre power demand", ["AI data centers and computing power"])
+    assert not themes.is_recent_theme("solar-renewables", "Solar and renewable energy",
+                                      ["AI data centers and computing power", "documentary-ratan-tata"])
+
+
+def test_llm_theme_that_repeats_a_recent_one_is_replaced(tmp_path):
+    cfg, h = load(), make_history(tmp_path)
+    d = dt.date(2026, 12, 31)
+    h.record(d - dt.timedelta(days=1), {"slug": "opportunity-solar-power-boom", "subject": "Solar power boom",
+                                        "published": True})
+    news = solar_news() + [item("Bond yields ease in Asia", "BBC"), item("Central bank signals bond buying", "CNBC"),
+                           item("Rate cut hopes lift bond funds", "Mint")]
+    answer = {"cluster": None, "theme": "Rooftop solar", "keywords": ["solar"], "item_indexes": [0, 1, 2]}
+    t = select_topic(cfg, FakeLLM(answer), h, d, "opportunity", "en", news)
+    assert "solar" not in t.subject.lower()
+
+
+def test_people_list_is_large_unique_and_has_many_indian_entries():
+    people = load_people(load())
+    assert len(people) >= 400
+    assert len({p["wikidata"] for p in people}) == len(people)
+    assert len({p["name"] for p in people}) == len(people)
+    assert sum(p["region"] == "india" for p in people) >= 80
+
+
+def test_solar_industries_the_explosives_maker_is_not_a_solar_story():
+    rx = [t for t in themes.THEMES if t[0] == "solar-renewables"][0][2]
+    assert not re.search(rx, "solar industries wins defence export orders", re.I)
+    assert re.search(rx, "rooftop solar plan set for a push", re.I)
+
+
+def test_rank_items_prefers_headline_hits_publisher_links_and_spreads_publishers():
+    from wealthdocs.research.topic import rank_items
+    google = NewsItem("Solar jobs rise", "https://news.google.com/rss/articles/abc", "Mint", "2026-12-31T00:00:00+00:00")
+    items = [google] + [item("Solar plant %d opens" % i, "Mint", "2026-12-2%d" % i, summary="s " * 80) for i in range(5)] + \
+            [item("Markets mixed", "BBC", "2026-12-31", summary="Solar mentioned only in passing " * 5),
+             item("Solar prices fall", "BBC", "2026-12-20", summary="short")]
+    out = rank_items(items, ["solar"])
+    assert sum(1 for n in out if n.publisher == "Mint") <= 2
+    assert out[0].title.startswith("Solar") and "Solar prices fall" in [n.title for n in out]
+    assert out.index(google) > 0 if google in out else True
+
+
+def test_company_discovery_skips_places_teams_and_unrelated_topics():
+    class C:
+        def wikipedia(self, params):
+            if params.get("prop") == "links":
+                return {"query": {"pages": [{"title": "P", "links": [{"title": t} for t in
+                        ("Acme Corp", "Springfield", "AI boom", "Forbes", "Mumbai Indians")]}]}}
+            cats = {"Acme Corp": ["Category:Conglomerate companies of India"], "Springfield": ["Category:Cities in Ohio"],
+                    "AI boom": ["Category:2020s in technology"], "Forbes": ["Category:American business magazines"],
+                    "Mumbai Indians": ["Category:Indian Premier League franchises"], "Wikidata Co": ["Category:Companies listed on NYSE"]}
+            return {"query": {"pages": [{"title": t, "categories": [{"title": c} for c in cats.get(t, [])]}
+                                        for t in params["titles"].split("|")]}}
+    lead = "P founded Acme Corp in Springfield during the AI boom and was profiled by Forbes. Owns Mumbai Indians."
+    assert wiki.lead_companies(C(), "P", lead, ["Wikidata Co"]) == ["Acme Corp", "Wikidata Co"]

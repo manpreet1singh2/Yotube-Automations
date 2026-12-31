@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .render import RenderError, render
+from .selftest import self_test
 from .verify import verify
 
-__all__ = ["render", "verify", "RenderError"]
+__all__ = ["render", "verify", "self_test", "RenderError"]

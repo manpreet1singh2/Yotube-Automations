@@ -30,8 +30,28 @@ TIMEOUT = 60
 MAX_RETRIES = 8
 
 
+LAST_SCOPE = ""  # scopes Google reported on the latest token refresh (preflight uses it)
+
+
+def can_upload(scope: str) -> bool:
+    """True when a granted-scope string allows videos.insert (youtube.upload or the full youtube scope)."""
+    for item in (scope or "").split():
+        if item.endswith("/auth/youtube.upload") or item.endswith("/auth/youtube"):
+            return True
+    return False
+
+
 class UploadError(RuntimeError):
     """Upload failed. Messages never contain secrets."""
+
+
+class AlreadyUploaded(UploadError):
+    """This tool already published today's video (found on the channel itself)."""
+
+    def __init__(self, message: str, video_id: str = "", title: str = ""):
+        super().__init__(message)
+        self.video_id = video_id
+        self.title = title
 
 
 def _sleep(seconds: float) -> None:  # separate function so tests can skip waiting
@@ -78,8 +98,11 @@ def refresh_access_token(cfg) -> str:
             _sleep(2 ** attempt)
             continue
         if resp.status_code == 200:
-            token = resp.json().get("access_token")
+            body = resp.json()
+            token = body.get("access_token")
             if token:
+                global LAST_SCOPE
+                LAST_SCOPE = str(body.get("scope") or "")
                 return token
             raise UploadError("Google returned no access token.")
         reason = _error_reason(resp)
@@ -109,8 +132,8 @@ def _parse_time(value: str) -> Optional[dt.datetime]:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)
 
 
-def already_uploaded_today(cfg, token: str, now: Optional[dt.datetime] = None) -> Optional[str]:
-    """Return the id of a video this tool already uploaded today (channel timezone), else None.
+def todays_upload(cfg, token: str, now: Optional[dt.datetime] = None) -> Optional[Dict[str, str]]:
+    """The video this tool already uploaded today (channel timezone), as {"video_id","title"}, else None.
 
     Independent of data/history.json: asks YouTube for the channel's latest uploads.
     Costs 2 quota units (channels.list + playlistItems.list).
@@ -135,8 +158,40 @@ def already_uploaded_today(cfg, token: str, now: Optional[dt.datetime] = None) -
             continue
         published = _parse_time(snip.get("publishedAt", ""))
         if published and _channel_day(cfg, published) == today:
-            return (snip.get("resourceId") or {}).get("videoId") or "unknown"
+            return {"video_id": (snip.get("resourceId") or {}).get("videoId") or "unknown",
+                    "title": snip.get("title") or ""}
     return None
+
+
+def already_uploaded_today(cfg, token: str, now: Optional[dt.datetime] = None) -> Optional[str]:
+    found = todays_upload(cfg, token, now)
+    return found["video_id"] if found else None
+
+
+def has_credentials(cfg) -> bool:
+    return all(cfg.secret(n) for n in ("YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN"))
+
+
+def find_todays_upload(cfg) -> Optional[Dict[str, str]]:
+    """Reconciliation lookup. None when mock mode, no credentials, or nothing uploaded today."""
+    if cfg.mock or not has_credentials(cfg):
+        return None
+    found = todays_upload(cfg, refresh_access_token(cfg))
+    if found:
+        found["url"] = "https://www.youtube.com/watch?v=" + found["video_id"]
+    return found
+
+
+def channel_info(cfg) -> Dict[str, str]:
+    """{"title","id"} of the channel the refresh token belongs to (1 quota unit)."""
+    token = refresh_access_token(cfg)
+    resp = _request("GET", f"{API}/channels", headers=_auth(token), params={"part": "snippet", "mine": "true"})
+    if resp.status_code != 200:
+        raise UploadError(f"Could not read the channel ({_error_reason(resp)}).")
+    items = resp.json().get("items") or []
+    if not items:
+        raise UploadError("The Google account has no YouTube channel.")
+    return {"title": items[0].get("snippet", {}).get("title", ""), "id": items[0].get("id", "")}
 
 
 def _video_body(meta: Dict[str, Any]) -> Dict[str, Any]:
@@ -295,9 +350,11 @@ def upload(cfg, meta: dict, result) -> dict:
         return {"video_id": "MOCKVIDEO01", "url": "https://www.youtube.com/watch?v=MOCKVIDEO01"}
 
     token = refresh_access_token(cfg)
-    existing = already_uploaded_today(cfg, token)
+    existing = todays_upload(cfg, token)
     if existing:
-        raise UploadError(f"A video was already uploaded today by this tool ({existing}); refusing a second one.")
+        raise AlreadyUploaded(
+            f"A video was already uploaded today by this tool ({existing['video_id']}); refusing a second one.",
+            existing["video_id"], existing["title"])
 
     if meta.get("privacy") == "private":
         log.warning("Privacy is 'private': the video will not be visible to the public.")
@@ -309,6 +366,10 @@ def upload(cfg, meta: dict, result) -> dict:
     log.info("Uploaded %s", url)
 
     # Best effort from here on: the video is already live, so nothing below may fail the run.
+    try:  # a slow upload can outlive the 1-hour access token
+        token = refresh_access_token(cfg)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not renew the token (%s); trying the old one.", type(exc).__name__)
     thumb = meta.get("thumbnail_path") or getattr(result, "thumbnail_path", "")
     if thumb and os.path.exists(thumb):
         try:

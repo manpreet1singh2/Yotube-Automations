@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -19,6 +21,67 @@ from .config import Config
 from .models import KINDS, LANGUAGES
 
 HISTORY_VERSION = 1
+FAILED_KEEP_DAYS = 60   # failed (unpublished) day records older than this are dropped on save: bounded growth
+
+log = logging.getLogger("wealthdocs.history")
+
+_CONFLICT = re.compile(r"^(<<<<<<<[^\n]*\n)(.*?)(^=======[^\n]*\n)(.*?)(^>>>>>>>[^\n]*\n?)", re.S | re.M)
+
+
+def _entries_of(raw) -> Dict[str, Dict[str, Any]]:
+    """Valid `date -> entry` pairs from parsed JSON; anything malformed is dropped."""
+    if not isinstance(raw, dict):
+        return {}
+    items = raw.get("entries", {})
+    out: Dict[str, Dict[str, Any]] = {}
+    if isinstance(items, dict):
+        for key, value in items.items():
+            try:
+                dt.date.fromisoformat(str(key))
+            except ValueError:
+                continue
+            if isinstance(value, dict):
+                out[str(key)] = value
+    return out
+
+
+def merge_entries(base: Dict[str, Dict[str, Any]], other: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Union of two histories. A published day always beats an unpublished one; otherwise `other` wins."""
+    merged = {k: dict(v) for k, v in base.items()}
+    for key, entry in other.items():
+        mine = merged.get(key)
+        if mine is not None and mine.get("published") is True and entry.get("published") is not True:
+            continue
+        merged[key] = dict(entry)
+    return merged
+
+
+def parse_history_text(text: str) -> Dict[str, Dict[str, Any]]:
+    """Parse history.json text. Understands git merge-conflict markers by merging both sides.
+
+    Raises ValueError when nothing can be recovered.
+    """
+    text = text.strip()
+    if not text:
+        return {}
+    try:
+        return _entries_of(json.loads(text))
+    except ValueError:
+        pass
+    if _CONFLICT.search(text):
+        sides = []
+        for pick in (2, 4):
+            variant = _CONFLICT.sub(lambda m, pick=pick: m.group(pick), text)
+            try:
+                sides.append(_entries_of(json.loads(variant)))
+            except ValueError:
+                continue
+        if sides:
+            merged: Dict[str, Dict[str, Any]] = {}
+            for side in sides:
+                merged = merge_entries(merged, side)
+            return merged
+    raise ValueError("history file is not valid JSON")
 
 
 def _as_date(value) -> dt.date:
@@ -43,15 +106,44 @@ class History:
         path = cfg.data_dir / "history.json"
         entries: Dict[str, Dict[str, Any]] = {}
         if path.exists():
-            text = path.read_text(encoding="utf-8").strip()
-            if text:
-                raw = json.loads(text)
-                entries = dict(raw.get("entries", {})) if isinstance(raw, dict) else {}
+            try:
+                entries = parse_history_text(path.read_text(encoding="utf-8"))
+            except (ValueError, OSError) as exc:
+                # A damaged file must never stop the channel for good. Keep it for the owner and start
+                # fresh; the YouTube duplicate-day guard still prevents a second video for the day.
+                backup = path.with_name("history.corrupt-%s.json" % dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d%H%M%S"))
+                try:
+                    os.replace(path, backup)
+                except OSError:
+                    pass
+                log.error("history.json is unreadable (%s); moved to %s and starting empty.", exc, backup.name)
+                entries = {}
         return cls(path, entries,
                    language_mode=str(cfg.get("channel.language_mode", "alternate")),
                    kind_mode=str(cfg.get("channel.kind_mode", "alternate")))
 
+    def _prune(self) -> None:
+        days = []
+        for key in self.entries:
+            try:
+                days.append(dt.date.fromisoformat(key))
+            except ValueError:
+                pass
+        if not days:
+            return
+        cutoff = max(days) - dt.timedelta(days=FAILED_KEEP_DAYS)  # relative to the newest record, not the clock
+        for key in list(self.entries):
+            entry = self.entries[key]
+            if entry.get("published") is True:
+                continue
+            try:
+                if dt.date.fromisoformat(key) < cutoff:
+                    del self.entries[key]
+            except ValueError:
+                del self.entries[key]
+
     def save(self) -> None:
+        self._prune()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"version": HISTORY_VERSION,
                    "entries": {k: self.entries[k] for k in sorted(self.entries)}}

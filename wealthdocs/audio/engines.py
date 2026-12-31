@@ -103,36 +103,76 @@ def piper_url(voice: str) -> str:
     return "%s/%s/%s/%s/%s/%s" % (HF_BASE, locale.split("_")[0], locale, name, quality, voice)
 
 
+# size and md5 of the default voices, from rhasspy/piper-voices voices.json (2026-12-31)
+KNOWN_FILES = {
+    "en_US-joe-medium.onnx": (63221984, "8dd388e2a102cbde27ca3fba4e78f488"),
+    "en_US-joe-medium.onnx.json": (6284, "52d70146e7b2340ff5fee410f2dc9041"),
+    "hi_IN-rasa_male-medium.onnx": (63221984, "93a272a34aa4b08667ea4b7c0c86e960"),
+    "hi_IN-rasa_male-medium.onnx.json": (6346, "1ea2a49bd3197c2ae249460e0ccfee14"),
+}
+
+
+def _md5(path: Path) -> str:
+    import hashlib
+    h = hashlib.md5()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def piper_cached(cache_dir: Path, voice: str) -> bool:
     m, c = piper_paths(cache_dir, voice)
-    return m.exists() and c.exists() and m.stat().st_size > 1_000_000
+    if not (m.exists() and c.exists() and m.stat().st_size > 1_000_000):
+        return False
+    for f in (m, c):
+        known = KNOWN_FILES.get(f.name)
+        if known and f.stat().st_size != known[0]:
+            return False  # truncated or wrong file
+    return True
 
 
 def download_piper_voice(cache_dir: Path, voice: str) -> None:
+    """Download model + config, verify size/md5 for known voices, retry with backoff. Raises EngineError."""
     import requests
     cache_dir.mkdir(parents=True, exist_ok=True)
     base = piper_url(voice)
     for suffix in (".onnx.json", ".onnx"):
-        target = cache_dir / (voice + suffix)
-        if target.exists() and target.stat().st_size > 1000:
+        name = voice + suffix
+        target = cache_dir / name
+        known = KNOWN_FILES.get(name)
+        if target.exists() and target.stat().st_size > 1000 and (not known or target.stat().st_size == known[0]):
             continue
         last: Optional[Exception] = None
         for attempt in range(4):
+            tmp = target.with_suffix(target.suffix + ".part")
             try:
-                with requests.get(base + suffix, headers={"User-Agent": UA}, stream=True, timeout=60) as r:
+                with requests.get(base + suffix, headers={"User-Agent": UA}, stream=True, timeout=(15, 90)) as r:
                     r.raise_for_status()
-                    tmp = target.with_suffix(target.suffix + ".part")
+                    expected = int(r.headers.get("Content-Length") or 0)
                     with open(tmp, "wb") as fh:
                         for chunk in r.iter_content(1 << 20):
                             fh.write(chunk)
+                size = tmp.stat().st_size
+                if expected and size != expected:
+                    raise IOError("truncated download (%d of %d bytes)" % (size, expected))
+                if known:
+                    if size != known[0] or _md5(tmp) != known[1]:
+                        raise IOError("checksum mismatch for %s" % name)
+                elif size < 1000:
+                    raise IOError("file too small (%d bytes)" % size)
                 tmp.replace(target)
                 last = None
                 break
             except Exception as exc:  # noqa: BLE001
                 last = exc
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
                 time.sleep(2 ** attempt)
         if last is not None:
-            raise EngineError("Could not download Piper voice %s: %s" % (voice, last))
+            raise EngineError("Could not download Piper voice file %s from %s: %s" % (name, base + suffix, last))
 
 
 class PiperEngine:
@@ -190,9 +230,21 @@ class PiperEngine:
             sr = chunk.sample_rate
             parts.append(np.asarray(chunk.audio_float_array, dtype=np.float32).reshape(-1))
         if not parts:
-            raise EngineError("Piper produced no audio for: %r" % spoken[:60])
+            return np.zeros(0, dtype=np.float32)
         x = W.resample(np.concatenate(parts), sr, W.SR)
         return W.fade_edges(W.trim_silence(x, keep=0.04))
+
+    def _speak_safe(self, spoken: str) -> np.ndarray:
+        """Never let one odd sentence kill the video: retry with plain letters, then fall back to a short pause."""
+        for attempt in (spoken, re.sub(r"[^\w\s,.!?\u0964-]", " ", spoken)):
+            try:
+                x = self._speak(attempt)
+                if len(x) > 0.1 * W.SR:
+                    return x
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Piper failed on a sentence (%s); retrying simplified", type(exc).__name__)
+        log.warning("Piper produced nothing for %r; using a pause", spoken[:60])
+        return W.silence(0.5)
 
     def groups(self, texts: List[str]) -> List[List[int]]:
         return [[i] for i in range(len(texts))]
@@ -201,7 +253,7 @@ class PiperEngine:
         res = []
         for text in texts:
             sents = T.split_sentences(text)
-            pieces = [self._speak(T.normalize(s, language)) for s in sents if re.search(r"\w", s)]
+            pieces = [self._speak_safe(T.normalize(s, language)) for s in sents if re.search(r"\w", s)]
             sents = [s for s in sents if re.search(r"\w", s)]
             if not sents:
                 raise EngineError("Empty narration")
@@ -268,28 +320,25 @@ class GeminiEngine:
 
     @staticmethod
     def split_group(samples: np.ndarray, texts: List[str]) -> List[ClipData]:
+        """Cut one batched recording back into segments and sentences with joint gap alignment."""
         samples = W.trim_silence(samples, keep=0.05)
-        weights = [max(1, len(T.clean_text(t))) for t in texts]
-        cuts = [0] + W.split_points(samples, weights) + [len(samples)] if len(texts) > 1 else [0, len(samples)]
-        clips = []
-        for i, text in enumerate(texts):
-            part = samples[cuts[i]: cuts[i + 1]]
-            part = W.fade_edges(W.trim_silence(part, keep=0.04))
-            sents = [s for s in T.split_sentences(text) if re.search(r"\w", s)]
-            clips.append(GeminiEngine._clip_from_audio(part, sents))
+        sents = [[s for s in T.split_sentences(t) if re.search(r"\w", s)] for t in texts]
+        flat = [s for group in sents for s in group]
+        cuts = [0] + W.align_boundaries(samples, [max(1, len(s)) for s in flat]) + [len(samples)]
+        clips, k = [], 0
+        for group in sents:
+            ra, rb = cuts[k], cuts[k + len(group)]
+            ta, tb = W.speech_bounds(samples[ra:rb], keep=0.04)
+            a, b = ra + ta, ra + tb
+            timings = []
+            for j, s in enumerate(group):
+                lo = LEAD + (min(max(cuts[k + j], a), b) - a) / W.SR
+                hi = LEAD + (min(max(cuts[k + j + 1], a), b) - a) / W.SR
+                timings.append({"text": s, "start": round(float(lo), 3), "end": round(float(max(lo + 0.05, hi)), 3)})
+            body = np.concatenate([W.silence(LEAD), W.fade_edges(samples[a:b]), W.silence(TAIL)]).astype(np.float32)
+            clips.append(ClipData(body, timings))
+            k += len(group)
         return clips
-
-    @staticmethod
-    def _clip_from_audio(part: np.ndarray, sents: List[str]) -> ClipData:
-        body = np.concatenate([W.silence(LEAD), part, W.silence(TAIL)]).astype(np.float32)
-        weights = [max(1, len(s)) for s in sents]
-        cuts = [0] + (W.split_points(part, weights) if len(sents) > 1 else []) + [len(part)]
-        timings = []
-        for i, s in enumerate(sents):
-            a = LEAD + cuts[i] / W.SR
-            b = LEAD + cuts[i + 1] / W.SR
-            timings.append({"text": s, "start": round(a, 3), "end": round(max(a + 0.05, b), 3)})
-        return ClipData(body, timings)
 
     # -- network
 
@@ -301,10 +350,10 @@ class GeminiEngine:
 
     def _request(self, texts: List[str], language: str) -> np.ndarray:
         import requests
-        lang_name = {"en": "English", "hi": "Hindi"}.get(language, language)
-        prompt = ("Read the following %s documentary narration aloud in one steady, warm, authoritative "
-                  "voice at a measured pace. Leave a clear pause between paragraphs. Read only the text, "
-                  "nothing else.\n\n" % lang_name) + "\n\n".join(T.clean_text(t) for t in texts)
+        style = str(self.cfg.get("voice.gemini_style.%s" % language, "") or "").strip()
+        # Anything in the prompt that is not the narration risks being read aloud (verified live), so the
+        # default is no style text at all. A style, if configured, uses the documented "Say <style>:" form.
+        prompt = ("Say %s:\n\n" % style if style else "") + "\n\n".join(T.clean_text(t) for t in texts)
         body = {
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {

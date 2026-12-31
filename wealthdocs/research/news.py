@@ -1,12 +1,14 @@
 """Free RSS news: config/feeds.yaml -> de-duplicated, newest-first, age-limited NewsItems."""
 from __future__ import annotations
 
+import base64
 import calendar
 import datetime as dt
 import html
 import json
 import logging
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
@@ -27,7 +29,13 @@ _TRACKING = ("utm_", "fbclid", "gclid", "ocid", "cmpid", "ref", "rss", "source",
 def clean_text(value: str, limit: int = 600) -> str:
     text = html.unescape(_TAG.sub(" ", value or ""))
     text = re.sub(r"\s+", " ", text).strip()
-    return text[:limit].rstrip()
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    i = max(cut.rfind(". "), cut.rfind("? "), cut.rfind("! "))
+    if i > limit * 0.5:
+        return cut[: i + 1]
+    return cut.rsplit(" ", 1)[0].rstrip(" ,;:-") + " ..."
 
 
 def publisher_key(name: str) -> str:
@@ -59,6 +67,25 @@ def _entry_date(entry) -> str:
     return dt.datetime.fromtimestamp(calendar.timegm(stamp), dt.timezone.utc).replace(microsecond=0).isoformat()
 
 
+def resolve_google_link(url: str) -> str:
+    """Older Google News article links embed the publisher URL in base64; decode it offline when possible.
+    Newer links need a Google page to resolve, which we do not scrape: the link is returned unchanged."""
+    m = re.match(r"https?://news\.google\.com/(?:rss/)?articles/([A-Za-z0-9_-]+)", url)
+    if not m:
+        return url
+    token = m.group(1)
+    try:
+        raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
+    except (ValueError, TypeError):
+        return url
+    found = re.search(rb"https?://[\x21-\x7e]+", raw)
+    if not found:
+        return url
+    real = found.group(0).decode("ascii", "ignore")
+    real = re.sub(r"[^A-Za-z0-9%/_.~:?#\[\]@!$&'()*+,;=-]+.*$", "", real)
+    return real if urlparse(real).netloc and "google." not in urlparse(real).netloc else url
+
+
 def parse_feed(content: bytes, feed: Dict[str, Any]) -> List[NewsItem]:
     parsed = feedparser.parse(content)
     items: List[NewsItem] = []
@@ -80,6 +107,8 @@ def parse_feed(content: bytes, feed: Dict[str, Any]) -> List[NewsItem]:
         summary = clean_text(entry.get("summary") or entry.get("description") or "")
         if summary.lower().startswith(title.lower()[:40]) or summary.lower() == publisher.lower():
             summary = ""  # Google News repeats the headline as the summary
+        if feed.get("aggregator"):
+            link = resolve_google_link(link)
         items.append(NewsItem(title=title, url=link, publisher=publisher.strip(),
                               published=_entry_date(entry), summary=summary))
     return items
@@ -91,14 +120,31 @@ def load_feeds(cfg: Config) -> List[Dict[str, Any]]:
     return list(data.get("feeds", []))
 
 
+_WORDS = re.compile(r"[a-z0-9]+")
+_FILLER = {"the", "a", "an", "of", "to", "in", "on", "for", "and", "as", "at", "by", "is", "its", "with", "says", "say"}
+
+
+def title_tokens(title: str) -> frozenset:
+    return frozenset(w for w in _WORDS.findall(title.lower()) if w not in _FILLER)
+
+
+def near_duplicate(a: frozenset, b: frozenset, threshold: float = 0.75) -> bool:
+    """Syndicated copies of one story: nearly the same headline words."""
+    if len(a) < 4 or len(b) < 4:
+        return a == b
+    return len(a & b) / float(len(a | b)) >= threshold
+
+
 def dedupe(items: List[NewsItem]) -> List[NewsItem]:
-    seen_url, seen_title, out = set(), set(), []
+    """Drop repeated URLs, repeated titles and near-identical headlines (wire copies on several sites)."""
+    seen_url, seen_title, kept_tokens, out = set(), set(), [], []
     for item in items:
-        uk, tk = canonical_url(item.url), title_key(item.title)
-        if uk in seen_url or tk in seen_title:
+        uk, tk, toks = canonical_url(item.url), title_key(item.title), title_tokens(item.title)
+        if uk in seen_url or tk in seen_title or any(near_duplicate(toks, k) for k in kept_tokens):
             continue
         seen_url.add(uk)
         seen_title.add(tk)
+        kept_tokens.append(toks)
         out.append(item)
     return out
 
@@ -129,27 +175,50 @@ def filter_and_sort(items: List[NewsItem], max_age_days: Optional[int], now: Opt
     return dedupe(kept)
 
 
+AGGREGATOR_DELAY = 1.0  # seconds between Google News requests (they answer 429 to bursts)
+last_fetch: Dict[str, Any] = {"feeds": 0, "failed": 0, "items": 0}
+
+
 def fetch_news(cfg: Config, client=None, now: Optional[dt.datetime] = None) -> List[NewsItem]:
-    """All fresh items from every reachable feed. A failing feed is logged and skipped."""
+    """All fresh items from every reachable feed. Never raises: a failing feed is logged and skipped,
+    and when nothing at all is reachable the result is []. `last_fetch` records how many feeds failed."""
+    try:
+        return _fetch_news(cfg, client, now)
+    except Exception as exc:  # noqa: BLE001 - research must degrade, never kill the run
+        log.error("fetch_news failed unexpectedly: %s", exc)
+        last_fetch.update(feeds=0, failed=0, items=0)
+        return []
+
+
+def _fetch_news(cfg: Config, client, now) -> List[NewsItem]:
     if cfg.mock:
         data = json.loads((fixtures_dir(cfg) / "news.json").read_text(encoding="utf-8"))
         return dedupe(sorted([NewsItem.from_dict(d) for d in data], key=_sort_key, reverse=True))
     client = client or get_client(cfg)
     feeds = load_feeds(cfg)
+    failed: List[str] = []
 
     def one(feed: Dict[str, Any]) -> List[NewsItem]:
         try:
             return parse_feed(client.feed_bytes(feed["url"]), feed)
         except Exception as exc:  # noqa: BLE001 - any single feed may fail
             log.warning("feed failed: %s (%s)", feed.get("name"), exc)
+            failed.append(feed.get("name", feed.get("url", "?")))
             return []
 
+    plain = [f for f in feeds if not f.get("aggregator")]
+    aggregators = [f for f in feeds if f.get("aggregator")]
     with ThreadPoolExecutor(max_workers=6) as pool:
-        batches = list(pool.map(one, feeds))
+        batches = list(pool.map(one, plain))
+    for n, feed in enumerate(aggregators):  # one at a time, spaced out
+        if n and AGGREGATOR_DELAY:
+            time.sleep(AGGREGATOR_DELAY)
+        batches.append(one(feed))
     items = [i for batch in batches for i in batch]
     result = filter_and_sort(items, cfg.get("research.max_news_age_days", 10), now)
+    last_fetch.update(feeds=len(feeds), failed=len(failed), items=len(result))
     if not result:
-        log.warning("no news items fetched from %d feeds", len(feeds))
+        log.warning("no news items fetched from %d feeds (%d failed)", len(feeds), len(failed))
     return result
 
 

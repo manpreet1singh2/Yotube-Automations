@@ -42,9 +42,14 @@ def ffprobe_bin() -> Optional[str]:
     return str(sibling) if sibling.exists() else None
 
 
-def run(args: List[str], cwd: Optional[Path] = None, timeout: int = 3600, check: bool = True) -> subprocess.CompletedProcess:
+def run(args: List[str], cwd: Optional[Path] = None, timeout: int = 900, check: bool = True) -> subprocess.CompletedProcess:
+    """Run ffmpeg with a hard timeout (a hung process is killed and reported as FFmpegError)."""
     cmd = [ffmpeg_bin(), "-hide_banner", "-nostdin", "-loglevel", "error" if check else "info"] + args
-    proc = subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True, timeout=timeout)
+    try:
+        proc = subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True,
+                              errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise FFmpegError("ffmpeg timed out after %ss: %s" % (timeout, " ".join(args)[:300])) from exc
     if check and proc.returncode != 0:
         raise FFmpegError("ffmpeg failed (%d): %s\n%s" % (proc.returncode, " ".join(args)[:400], proc.stderr[-1500:]))
     return proc
@@ -78,11 +83,21 @@ def probe(path) -> Dict[str, Any]:
         for st in data.get("streams", []):
             if st["codec_type"] == "video" and info["video"] is None:
                 num, den = (st.get("avg_frame_rate") or "0/1").split("/")
+                rot = 0.0
+                try:
+                    rot = float((st.get("tags") or {}).get("rotate") or 0)
+                except ValueError:
+                    pass
+                for sd in st.get("side_data_list") or []:
+                    if "rotation" in sd:
+                        rot = float(sd["rotation"])
                 info["video"] = {"codec": st["codec_name"], "width": st["width"], "height": st["height"],
+                                 "rotation": rot, "duration": float(st.get("duration") or 0),
                                  "pix_fmt": st.get("pix_fmt", ""), "profile": st.get("profile", ""),
                                  "fps": float(num) / float(den) if float(den) else 0.0}
             elif st["codec_type"] == "audio" and info["audio"] is None:
                 info["audio"] = {"codec": st["codec_name"], "sample_rate": int(st.get("sample_rate") or 0),
+                                 "duration": float(st.get("duration") or 0),
                                  "channels": int(st.get("channels") or 0)}
         return info
     proc = subprocess.run([ffmpeg_bin(), "-hide_banner", "-i", path], capture_output=True, text=True, timeout=120)
@@ -91,17 +106,44 @@ def probe(path) -> Dict[str, Any]:
     m = re.search(r"Duration:\s*(\d+:\d+:[\d.]+)", err)
     if m:
         info["duration"] = _parse_ts(m.group(1))
-    m = re.search(r"Stream #\d+:\d+.*?: Video: (\w+)(?: \(([^)]*)\))?[^,]*, (\w+)[^,]*, (\d+)x(\d+)[^,]*,.*?([\d.]+) fps", err)
-    if m:
-        info["video"] = {"codec": m.group(1), "profile": m.group(2) or "", "pix_fmt": m.group(3),
-                         "width": int(m.group(4)), "height": int(m.group(5)), "fps": float(m.group(6))}
+    vline = re.search(r"Stream #\d+:\d+[^\n]*?: Video: ([^\n]*)", err)
+    if vline:
+        line = vline.group(1)
+        codec = re.match(r"(\w+)", line)
+        dims = re.search(r"\b(\d{2,5})x(\d{2,5})\b", line)
+        fps = re.search(r"([\d.]+) fps", line)
+        pix = re.search(r"\b(yuvj?\d{3}p\w*|gray\w*|rgb\w+|bgr\w+|pal8|nv12|nv21)", line)
+        prof = re.match(r"\w+ \(([^)]*)\)", line)
+        if codec and dims:
+            info["video"] = {"codec": codec.group(1), "profile": prof.group(1) if prof else "",
+                             "pix_fmt": pix.group(1) if pix else "", "width": int(dims.group(1)),
+                             "height": int(dims.group(2)), "fps": float(fps.group(1)) if fps else 0.0}
     m = re.search(r"Stream #\d+:\d+.*?: Audio: (\w+)[^,]*, (\d+) Hz, (\w+)", err)
     if m:
         ch = {"mono": 1, "stereo": 2}.get(m.group(3), 2)
         info["audio"] = {"codec": m.group(1), "sample_rate": int(m.group(2)), "channels": ch}
+    if info["video"]:
+        m = re.search(r"rotat\w* (?:of )?(-?[\d.]+)", err)
+        info["video"]["rotation"] = float(m.group(1)) if m else 0.0
     if not info["video"] and not info["audio"]:
         raise FFmpegError("cannot read media: " + path)
     return info
+
+
+def decodes(path, seconds: float = 1.0) -> bool:
+    """True if the first `seconds` of the file decode without errors (cheap sanity check for stock clips)."""
+    try:
+        proc = run(["-v", "error", "-t", "%.2f" % seconds, "-i", str(path), "-an", "-f", "null", "-"],
+                   check=False, timeout=60)
+    except FFmpegError:
+        return False
+    return proc.returncode == 0 and "error" not in proc.stderr.lower().replace("-loglevel", "")
+
+
+def version() -> str:
+    out = subprocess.run([ffmpeg_bin(), "-version"], capture_output=True, text=True).stdout
+    m = re.search(r"ffmpeg version (\S+)", out)
+    return m.group(1) if m else "unknown"
 
 
 def detect_silence(path, noise_db: float = -45.0, min_seconds: float = 2.5) -> List[Dict[str, float]]:

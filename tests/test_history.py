@@ -85,3 +85,56 @@ def test_committed_history_file_is_valid():
     from wealthdocs.config import ROOT
     raw = json.loads((ROOT / "data" / "history.json").read_text(encoding="utf-8"))
     assert raw["version"] == 1 and isinstance(raw["entries"], dict)
+
+
+def test_corrupt_file_does_not_stop_the_channel(tmp_path):
+    cfg = make_cfg(tmp_path)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "history.json").write_text("{ not json", encoding="utf-8")
+    h = History.load(cfg)
+    assert h.entries == {}
+    assert list((tmp_path / "data").glob("history.corrupt-*.json"))  # kept for the owner
+    h.record(dt.date(2026, 12, 31), {"published": True})
+    h.save()
+    assert History.load(cfg).already_published("2026-12-31")
+
+
+def test_merge_conflict_markers_are_merged_not_fatal(tmp_path):
+    cfg = make_cfg(tmp_path)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "history.json").write_text(
+        '{\n"version": 1,\n"entries": {\n<<<<<<< HEAD\n"2026-12-30": {"published": true, "slug": "a"}\n=======\n'
+        '"2026-12-30": {"published": false, "failed": true}\n>>>>>>> origin/main\n}\n}\n', encoding="utf-8")
+    h = History.load(cfg)
+    assert h.already_published("2026-12-30")  # a published day always survives
+
+
+def test_merge_entries_published_wins_and_junk_dropped():
+    from wealthdocs.history import merge_entries, parse_history_text
+    merged = merge_entries({"2026-01-01": {"published": True}}, {"2026-01-01": {"published": False}, "2026-01-02": {"published": False}})
+    assert merged["2026-01-01"]["published"] is True and "2026-01-02" in merged
+    assert parse_history_text('{"entries": {"bad": {}, "2026-01-03": 5, "2026-01-04": {"published": true}}}').keys() == {"2026-01-04"}
+
+
+def test_old_failed_days_are_pruned_published_kept(tmp_path):
+    cfg = make_cfg(tmp_path)
+    h = History.load(cfg)
+    h.record("2026-01-01", {"published": False, "failed": True})
+    h.record("2026-01-02", {"published": True})
+    h.record("2026-12-31", {"published": False})
+    h.save()
+    assert set(History.load(cfg).entries) == {"2026-01-02", "2026-12-31"}
+
+
+def test_merge_history_script(tmp_path):
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("merge_history", Path(__file__).resolve().parent.parent / "scripts" / "merge_history.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mine, theirs = tmp_path / "mine.json", tmp_path / "theirs.json"
+    mine.write_text(json.dumps({"entries": {"2026-12-31": {"published": True, "video_id": "V"}}}))
+    theirs.write_text(json.dumps({"entries": {"2026-12-30": {"published": True}, "2026-12-31": {"published": False}}}))
+    mod.merge_files(mine, theirs)
+    merged = json.loads(theirs.read_text())["entries"]
+    assert merged["2026-12-31"]["video_id"] == "V" and merged["2026-12-30"]["published"] is True

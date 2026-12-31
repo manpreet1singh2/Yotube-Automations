@@ -1,23 +1,32 @@
-"""Collect visuals for every segment: Commons, optional stock, generated cards."""
+"""Collect visuals for every segment: Commons, optional stock, generated cards.
+
+Never raises for a network, media or disk problem: every segment ends up with at least one valid,
+openable asset (a generated card in the worst case) and the whole call is bounded by a time budget.
+"""
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
 import math
+import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
+
+from PIL import Image, ImageDraw, ImageFont
 
 from ..models import Script, Segment, VisualAsset
-from . import cards, media
-from .commons import Candidate, Client, Commons
+from . import cards, cards_more, media
+from .commons import BudgetExceeded, Candidate, Client, Commons
 from .stock import Pexels, Pixabay, StockItem
 
 log = logging.getLogger("wealthdocs.visuals")
 
-PERSON_KINDS = ("person", "company", "place", "event")
+ENTITY_KINDS = ("person", "company", "place", "event")
+QUERY_KINDS = ("industry", "concept", "place", "event", "company")
 STOCK_KINDS = ("industry", "concept", "place")
-MAX_USES = 3  # a licensed picture may recur at most this many times in one video
+DATA_CARD_TYPES = ("stat", "bullets", "timeline", "lesson", "risk", "comparison", "chart")
+DEFAULT_BUDGET = 720.0  # seconds for the whole gather() call
 
 
 def segment_seconds(cfg, script: Script, seg: Segment) -> float:
@@ -28,6 +37,12 @@ def segment_seconds(cfg, script: Script, seg: Segment) -> float:
 def slots_needed(cfg, script: Script, seg: Segment) -> int:
     max_s = float(cfg.get("visuals.max_seconds_per_visual", 9) or 9)
     return max(1, int(math.ceil(segment_seconds(cfg, script, seg) / max_s - 1e-9)))
+
+
+def has_data_card(seg: Segment) -> bool:
+    c = seg.card
+    return isinstance(c, dict) and c.get("type") in DATA_CARD_TYPES and bool(
+        c.get("value") or c.get("items") or c.get("title") or c.get("left"))
 
 
 class _Run:
@@ -43,84 +58,151 @@ class _Run:
         self.cache.mkdir(parents=True, exist_ok=True)
         self.assets: List[VisualAsset] = []
         self.uses: Dict[str, Tuple[int, int]] = {}  # key -> (count, last segment position)
+        self.known: Set[str] = set()  # every distinct usable candidate seen so far
+        self.bad: Set[str] = set()  # candidates that failed download or quality checks
+        self.sources: Dict[str, Path] = {}
+        self.t0 = time.time()
+        budget = cfg.get("visuals.time_budget_seconds", DEFAULT_BUDGET)
+        self.budget = float(DEFAULT_BUDGET if budget is None else budget)
+        self.deadline = self.t0 + self.budget
         self.online = not cfg.mock
         providers = list(cfg.get("visuals.providers", ["commons", "pexels", "pixabay", "generated"]))
-        self.client = Client() if self.online else None
+        self.client: Optional[Client] = Client(deadline=self.deadline) if self.online else None
         allowed = cfg.get("visuals.allowed_licenses", ["Public domain", "CC0", "CC BY"])
-        self.commons = Commons(allowed, self.client) if self.online and "commons" in providers else None
-        self.stock = []
+        self.commons = None
+        if self.online and "commons" in providers:
+            try:
+                self.commons = Commons(allowed, self.client)
+            except Exception as exc:
+                log.warning("Commons disabled: %s", exc)
+        self.stock: List = []
+        self.stock_fail: Dict[str, int] = {}
         if self.online:
+            stock_client = Client(deadline=self.deadline, retries=1)
             for name, cls in (("pexels", Pexels), ("pixabay", Pixabay)):
                 key = cfg.secret(name.upper() + "_API_KEY")
                 if name in providers and key:
-                    self.stock.append(cls(key, self.client))
-        self.sources: Dict[str, Path] = {}  # key -> downloaded original
+                    self.stock.append(cls(key, stock_client))
 
-    # --- helpers -----------------------------------------------------------
+    # --- state -------------------------------------------------------------
+    def out_of_time(self) -> bool:
+        return time.time() > self.deadline
+
+    def commons_alive(self) -> bool:
+        return bool(self.commons) and not self.out_of_time() and getattr(self.commons, "errors", 0) < 8
+
     def _name(self, seg: Segment, n: int, suffix: str) -> Path:
         return self.dir / f"seg{seg.index:03d}_{n}{suffix}"
-
-    def _download(self, url: str, key: str, ext: str, fetch) -> Optional[Path]:
-        dest = self.cache / (hashlib.sha1(key.encode()).hexdigest()[:16] + ext)
-        if dest.exists() and dest.stat().st_size > 0:
-            return dest
-        try:
-            fetch(dest)
-        except Exception as exc:
-            log.warning("download failed (%s): %s", key.split(":")[0], exc)
-            dest.unlink(missing_ok=True)
-            return None
-        return dest
 
     def _bump(self, key: str, pos: int) -> None:
         c, _ = self.uses.get(key, (0, -99))
         self.uses[key] = (c + 1, pos)
 
-    # --- entity photos -----------------------------------------------------
-    def entity_candidates(self, seg: Segment) -> List[Candidate]:
-        if not self.commons or seg.visual_kind not in PERSON_KINDS:
+    def cap(self) -> int:
+        """A picture may appear at most twice, three times only when the pool is tiny."""
+        return 2 if len(self.known) >= 8 else 3
+
+    # --- downloads -----------------------------------------------------------
+    def _download(self, key: str, ext: str, fetch) -> Optional[Path]:
+        dest = self.cache / (hashlib.sha1(key.encode()).hexdigest()[:16] + ext)
+        if dest.exists():
+            if dest.stat().st_size > 0:
+                return dest
+            dest.unlink()
+        try:
+            fetch(dest)
+        except BudgetExceeded:
+            _rm(dest)
+            return None
+        except Exception as exc:
+            log.warning("download failed (%s): %s", key.split(":")[0], exc)
+            _rm(dest)
+            return None
+        return dest
+
+    def _fetch_valid_image(self, key: str, ext: str, fetch, strict: bool) -> Optional[Path]:
+        """Download (or reuse the cache), then verify it is really a decodable picture. A corrupt cache
+        file is deleted and fetched once more."""
+        for attempt in range(2):
+            path = self._download(key, ext, fetch)
+            if path is None:
+                return None
+            try:
+                if not media.sniff_image(path):
+                    raise ValueError("not an image (HTML error page or truncated download)")
+                im = media.open_rgb(path)
+                problem = media.quality_problem(im) if strict else ""
+                if problem:
+                    log.info("skip %s: %s", key, problem)
+                    self.bad.add(key)
+                    return None
+                return path
+            except Exception as exc:
+                log.info("bad file for %s: %s", key, exc)
+                _rm(path)
+        self.bad.add(key)
+        return None
+
+    # --- Commons candidates --------------------------------------------------
+    def candidates(self, seg: Segment) -> List[Candidate]:
+        if not self.commons_alive():
             return []
         topic = self.script.topic
+        out: List[Candidate] = []
         names = [e for e in seg.entities if e and e.strip()]
         if not names and seg.visual_kind == "person" and topic.kind == "documentary" and topic.subject:
             names = [topic.subject]
-        out: List[Candidate] = []
-        for i, name in enumerate(names[:3]):
-            if seg.visual_kind == "person":
-                kind = "person" if i == 0 else "company"
-            else:
-                kind = "place" if seg.visual_kind == "place" else "company"
-            wiki = topic.wikipedia_title if topic.wikipedia_title and name.lower() == topic.subject.lower() else ""
-            extra = seg.visual_query if seg.visual_kind == "event" and seg.visual_query else ""
-            out.extend(self.commons.for_entity(name, kind, wiki, extra))
+        known = list(names) + [topic.subject] if topic.subject else list(names)
+        if seg.visual_kind in ENTITY_KINDS or names:
+            for i, name in enumerate(names[:3]):
+                if not self.commons_alive():
+                    break
+                if seg.visual_kind == "person":
+                    kind = "person" if i == 0 else "company"
+                elif seg.visual_kind == "place":
+                    kind = "place"
+                elif seg.visual_kind == "event":
+                    kind = "event"
+                else:
+                    kind = "company"
+                is_subject = bool(topic.subject) and name.lower() == topic.subject.lower()
+                wiki = topic.wikipedia_title if topic.wikipedia_title and is_subject else ""
+                qid = topic.wikidata_id if is_subject else ""
+                extra = seg.visual_query if seg.visual_kind == "event" and seg.visual_query else ""
+                try:
+                    out.extend(self.commons.for_entity(name, kind, wiki, extra, qid=qid, known=known))
+                except TypeError:  # test doubles with the old signature
+                    out.extend(self.commons.for_entity(name, kind, wiki, extra))
+        if seg.visual_kind in QUERY_KINDS and seg.visual_query.strip() and self.commons_alive() \
+                and hasattr(self.commons, "for_query"):
+            informative = [w for w in seg.visual_query.split() if len(w) > 2]
+            if len(informative) >= 2 or seg.visual_kind == "industry":
+                out.extend(self.commons.for_query(seg.visual_query))
         seen, uniq = set(), []
         for c in sorted(out, key=lambda c: -c.score):
-            if c.key not in seen:
+            if c.key not in seen and c.key not in self.bad:
                 seen.add(c.key)
                 uniq.append(c)
+                self.known.add(c.key)
         return uniq
 
     def pick_photos(self, cands: List[Candidate], n: int, pos: int) -> List[Candidate]:
-        usable = [c for c in cands if self.uses.get(c.key, (0, -99))[0] < MAX_USES]
-        usable.sort(key=lambda c: (self.uses.get(c.key, (0, -99))[0], self.uses.get(c.key, (0, -99))[1], -c.score))
-        # Re-used pictures must not follow each other closely.
-        fresh = [c for c in usable if self.uses.get(c.key, (0, -99))[0] == 0]
-        old = [c for c in usable if c not in fresh and pos - self.uses[c.key][1] >= 3]
-        return (fresh + old)[:n]
+        cap = self.cap()
+        usable = [c for c in cands if self.uses.get(c.key, (0, -99))[0] < cap]
+        fresh = [c for c in usable if c.key not in self.uses]
+        old = [c for c in usable if c.key in self.uses and pos - self.uses[c.key][1] >= 3]
+        old.sort(key=lambda c: (self.uses[c.key][0], self.uses[c.key][1], -c.score))
+        return (fresh + old)[:max(0, n)]
 
     def photo_asset(self, seg: Segment, cand: Candidate, n: int, variant: str) -> Optional[VisualAsset]:
         src = self.sources.get(cand.key)
-        if src is None:
+        if src is None or not src.exists():
             ext = ".png" if cand.mime == "image/png" else ".jpg"
-            src = self._download(cand.image_url, "commons:" + cand.key, ext,
-                                 lambda dest: self.commons.download(cand, dest))
+            strict = seg.visual_kind != "person"
+            src = self._fetch_valid_image("commons:" + cand.key, ext,
+                                          lambda dest: self.commons.download(cand, dest), strict)
             if src is None:
-                return None
-            try:
-                media.open_rgb(src)
-            except Exception as exc:
-                log.warning("broken image %s: %s", cand.title, exc)
-                src.unlink()
+                self.bad.add(cand.key)
                 return None
             self.sources[cand.key] = src
         out = self._name(seg, n, "_commons.jpg" if variant == "full" else f"_commons_{variant}.jpg")
@@ -135,75 +217,126 @@ class _Run:
                            description=cand.description[:200], author=cand.author, license=cand.license,
                            license_url=cand.license_url, source_url=cand.page_url, provider="commons")
 
-    # --- stock ---------------------------------------------------------------
+    # --- stock -----------------------------------------------------------------
     def stock_assets(self, seg: Segment, n: int, pos: int) -> List[VisualAsset]:
-        if not self.stock or not seg.visual_query or seg.visual_kind not in STOCK_KINDS:
+        if n <= 0 or not self.stock or not seg.visual_query or seg.visual_kind not in STOCK_KINDS:
             return []
         items: List[StockItem] = []
-        for prov in self.stock:
+        for prov in list(self.stock):
+            if self.out_of_time():
+                break
             try:
                 items.extend(prov.videos(seg.visual_query))
                 if len(items) < n:
                     items.extend(prov.photos(seg.visual_query))
+                self.stock_fail[prov.name] = 0
             except Exception as exc:
-                log.warning("%s search failed: %s", prov.name, exc)
+                text = str(exc)
+                self.stock_fail[prov.name] = self.stock_fail.get(prov.name, 0) + 1
+                quota = "429" in text or "403" in text or "401" in text
+                log.warning("%s search failed: %s", prov.name, text[:120])
+                if quota or self.stock_fail[prov.name] >= 3:
+                    log.warning("%s disabled for this run", prov.name)
+                    self.stock.remove(prov)
         out: List[VisualAsset] = []
         for item in items:
-            if len(out) >= n:
+            if len(out) >= n or self.out_of_time():
                 break
-            if self.uses.get(item.key, (0, 0))[0] >= 1:
+            if item.key in self.uses or item.key in self.bad:
                 continue
-            ext = ".mp4" if item.media == "video" else ".jpg"
-            client = self.client
-            path = self._download(item.url, item.key, ext, lambda dest, it=item: _save_stream(client, it.url, dest))
-            if path is None:
-                continue
-            idx = len(out) + 1
-            if item.media == "video":
-                if not media.is_mp4(path):
-                    path.unlink()
-                    continue
-                final = self._name(seg, 100 + idx, f"_{item.provider}.mp4")
-                final.write_bytes(path.read_bytes())
-                asset = VisualAsset(segment=seg.index, path=str(final), media="video", width=item.width,
-                                    height=item.height, duration=item.duration, description=item.description[:200])
+            asset = self._stock_one(seg, item, len(out) + 1)
+            if asset:
+                self._bump(item.key, pos)
+                out.append(asset)
             else:
-                try:
-                    final = self._name(seg, 100 + idx, f"_{item.provider}.jpg")
-                    media.compose(path, final)
-                except Exception:
-                    path.unlink()
-                    continue
-                asset = VisualAsset(segment=seg.index, path=str(final), media="image", width=media.W,
-                                    height=media.H, description=item.description[:200])
-            asset.author, asset.license, asset.license_url = item.author, item.license, item.license_url
-            asset.source_url, asset.provider = item.page_url, item.provider
-            self._bump(item.key, pos)
-            out.append(asset)
+                self.bad.add(item.key)
         return out
 
-    # --- cards ---------------------------------------------------------------
-    def card_asset(self, seg: Segment, n: int, kind: str) -> VisualAsset:
+    def _stock_one(self, seg: Segment, item: StockItem, idx: int) -> Optional[VisualAsset]:
+        client = self.client
+        if item.media == "video":
+            path = self._download(item.key, ".mp4", lambda dest: _save_stream(client, item.url, dest))
+            if path is None:
+                return None
+            if not media.is_mp4(path):
+                _rm(path)
+                return None
+            final = self._name(seg, 100 + idx, f"_{item.provider}.mp4")
+            try:
+                final.write_bytes(path.read_bytes())
+            except OSError:
+                return None
+            asset = VisualAsset(segment=seg.index, path=str(final), media="video", width=item.width,
+                                height=item.height, duration=item.duration, description=item.description[:200])
+        else:
+            path = self._fetch_valid_image(item.key, ".jpg", lambda dest: _save_stream(client, item.url, dest), True)
+            if path is None:
+                return None
+            final = self._name(seg, 100 + idx, f"_{item.provider}.jpg")
+            try:
+                media.compose(path, final)
+            except Exception:
+                _rm(path)
+                return None
+            asset = VisualAsset(segment=seg.index, path=str(final), media="image", width=media.W,
+                                height=media.H, description=item.description[:200])
+        asset.author, asset.license, asset.license_url = item.author, item.license, item.license_url
+        asset.source_url, asset.provider = item.page_url, item.provider
+        return asset
+
+    # --- cards -------------------------------------------------------------------
+    def card_asset(self, seg: Segment, n: int, kind: str, ordinal: int = 0) -> VisualAsset:
+        """A generated card. If drawing fails for any reason a plain fallback image is written instead."""
         out = self._name(seg, n, f"_card_{kind}.png")
-        text = cards.fallback_text(seg)
-        desc = text
-        if kind == "data":
-            made = cards.data_card(self.cfg, seg, self.language, out)
-            if made is None:
-                kind = "text"
-        if kind == "text":
-            cards.text_card(self.cfg, text, self.language, out, seg.section, seg.claim_kind) \
-                if seg.visual_kind != "title" else cards.title_card(self.cfg, text, "", self.language, out,
-                                                                     seg.section, seg.claim_kind)
-        elif kind.startswith("line"):
-            lines = cards.key_lines(seg.narration)
-            i = int(kind[4:] or 0)
-            line = lines[i % len(lines)] if lines else text
-            cards.text_card(self.cfg, line, self.language, out, seg.section, seg.claim_kind,
-                            eyebrow=seg.on_screen.strip() or None)
-            desc = line
+        desc = cards.fallback_text(seg)
+        try:
+            made = None
+            if kind == "data":
+                made = cards.data_card(self.cfg, seg, self.language, out)
+            elif kind == "auto":
+                made = cards_more.auto_card(self.cfg, seg, self.language, out, ordinal)
+            if made is None and kind in ("data", "auto"):
+                kind = "icon"
+            if kind == "icon":
+                if seg.visual_kind == "title":
+                    cards.title_card(self.cfg, desc, "", self.language, out, seg.section, seg.claim_kind)
+                else:
+                    cards_more.icon_text_card(self.cfg, desc, seg.visual_kind, self.language, out, seg.section,
+                                              seg.claim_kind)
+            elif kind.startswith("line"):
+                lines = cards.key_lines(seg.narration)
+                line = lines[int(kind[4:] or 0) % len(lines)] if lines else desc
+                cards.text_card(self.cfg, line, self.language, out, seg.section, seg.claim_kind,
+                                eyebrow=seg.on_screen.strip() or None)
+                desc = line
+            elif kind == "text":
+                cards.text_card(self.cfg, desc, self.language, out, seg.section, seg.claim_kind)
+        except Exception as exc:
+            log.warning("card drawing failed (%s): %s", kind, exc)
+            _plain_card(out, desc)
+        if not out.exists():
+            _plain_card(out, desc)
         return VisualAsset(segment=seg.index, path=str(out), media="card", width=cards.W, height=cards.H,
                            description=desc[:200], provider="generated")
+
+
+def _rm(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def _plain_card(out: Path, text: str) -> None:
+    """Last-resort card that needs nothing but Pillow's built-in font."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    im = Image.new("RGB", (cards.W, cards.H), (10, 14, 26))
+    try:
+        d = ImageDraw.Draw(im)
+        d.text((160, 480), (text or "")[:90], fill=(248, 250, 252), font=ImageFont.load_default())
+    except Exception:
+        pass
+    im.save(out, "PNG")
 
 
 def _save_stream(client: Client, url: str, dest: Path) -> None:
@@ -220,55 +353,141 @@ def _save_stream(client: Client, url: str, dest: Path) -> None:
             fh.write(chunk)
 
 
-def has_data_card(seg: Segment) -> bool:
-    c = seg.card
-    return isinstance(c, dict) and c.get("type") in ("stat", "bullets", "timeline") and bool(
-        c.get("value") or c.get("items"))
+def asset_ok(a: VisualAsset) -> bool:
+    """True when the file exists and really opens (image/card) or looks like an MP4 (video)."""
+    try:
+        p = Path(a.path)
+        if a.media == "video":
+            return media.is_mp4(p)
+        with Image.open(p) as im:
+            im.verify()
+        with Image.open(p) as im:
+            return im.size[0] > 0 and im.size[1] > 0
+    except Exception:
+        return False
+
+
+def _segment(run: _Run, seg: Segment, pos: int, slots: int, ordinal: int) -> List[VisualAsset]:
+    chosen: List[VisualAsset] = []
+    wants_data = has_data_card(seg)
+    reserve = 1 if wants_data else 0
+    photos: List[Candidate] = []
+    # 1. licensed pictures tied to the subject, then strict query matches
+    if not run.out_of_time():
+        try:
+            photos = run.pick_photos(run.candidates(seg), slots - reserve, pos)
+        except BudgetExceeded:
+            photos = []
+        except Exception as exc:
+            log.warning("segment %s: Commons failed: %s", seg.index, exc)
+    for cand in photos:
+        if len(chosen) >= slots - reserve:
+            break
+        asset = run.photo_asset(seg, cand, len(chosen) + 1, "full")
+        if asset:
+            chosen.append(asset)
+            run._bump(cand.key, pos)
+    shown = [c for c in photos if run.sources.get(c.key)]
+    # 2. optional free stock b-roll (keys required)
+    if len(chosen) < slots - reserve:
+        try:
+            chosen.extend(run.stock_assets(seg, slots - reserve - len(chosen), pos))
+        except Exception as exc:
+            log.warning("segment %s: stock failed: %s", seg.index, exc)
+    # 3. script-supplied data card goes first
+    if wants_data:
+        chosen.insert(0, run.card_asset(seg, len(chosen) + 1, "data"))
+    # 4. fill the rest: designed card, crops of real photos, key lines last
+    used_auto = used_icon = False
+    li = 0
+    while len(chosen) < slots or not chosen:
+        n = len(chosen) + 1
+        if not used_auto and (seg.section in ("lessons", "risks") or cards_more.extract_fact(seg.narration)) \
+                and not wants_data:
+            used_auto = True
+            chosen.append(run.card_asset(seg, n, "auto", ordinal))
+        elif not used_auto and not used_icon and not shown:
+            used_icon = True
+            chosen.append(run.card_asset(seg, n, "icon"))
+        elif shown and len(chosen) % 2 == 1:
+            variant = media.VARIANTS[1 + (len(chosen) // 2) % 2]
+            asset = run.photo_asset(seg, shown[(len(chosen) // 2) % len(shown)], n, variant)
+            chosen.append(asset or run.card_asset(seg, n, "icon"))
+        elif not used_icon:
+            used_icon = True
+            chosen.append(run.card_asset(seg, n, "icon"))
+        else:
+            kind = f"line{li}" if cards.key_lines(seg.narration) else "text"
+            li += 1
+            chosen.append(run.card_asset(seg, n, kind))
+    return chosen
 
 
 def gather(cfg, script: Script, workdir) -> List[VisualAsset]:
-    run = _Run(cfg, script, Path(workdir))
+    workdir = Path(workdir)
+    try:
+        run = _Run(cfg, script, workdir)
+    except Exception as exc:  # even setup problems must not stop the video
+        log.error("visuals setup failed, using cards only: %s", exc)
+        run = None
+    result: List[VisualAsset] = []
+    ordinal = 0
     for pos, seg in enumerate(script.segments):
+        if seg.section == "lessons":
+            ordinal += 1
         slots = slots_needed(cfg, script, seg)
-        chosen: List[VisualAsset] = []
-        # 1. licensed pictures of the named subject
-        photos: List[Candidate] = []
+        got: List[VisualAsset] = []
         try:
-            cands = run.entity_candidates(seg)
-            reserve = 1 if (has_data_card(seg) and slots >= 2) else 0
-            photos = run.pick_photos(cands, max(0, slots - reserve), pos)
+            if run is None:
+                raise RuntimeError("no run state")
+            got = _segment(run, seg, pos, slots, ordinal)
+            got = [a for a in got if asset_ok(a)]
         except Exception as exc:
-            log.warning("segment %s: Commons failed: %s", seg.index, exc)
-        for cand in photos:
-            asset = run.photo_asset(seg, cand, len(chosen) + 1, "full")
-            if asset:
-                chosen.append(asset)
-                run._bump(cand.key, pos)
-        # 2. stock b-roll for generic topics
-        if len(chosen) < slots:
-            chosen.extend(run.stock_assets(seg, slots - len(chosen) - (1 if has_data_card(seg) and slots >= 2 else 0), pos))
-        # 3. generated cards fill the rest, never a mismatched picture
-        if has_data_card(seg) and len(chosen) < slots:
-            chosen.insert(0, run.card_asset(seg, len(chosen) + 1, "data"))
-        if not chosen:
-            chosen.append(run.card_asset(seg, 1, "data" if has_data_card(seg) else "text"))
-        lines = cards.key_lines(seg.narration)
-        shown = [c for c in photos if run.sources.get(c.key)]
-        li = 0
-        while len(chosen) < slots:
-            n = len(chosen) + 1
-            # alternate: a different crop of a real photo, then a key-line card
-            if shown and len(chosen) % 2 == 1:
-                variant = media.VARIANTS[1 + (len(chosen) // 2) % 2]
-                asset = run.photo_asset(seg, shown[(len(chosen) // 2) % len(shown)], n, variant)
-                if asset:
-                    chosen.append(asset)
-                    continue
-            chosen.append(run.card_asset(seg, n, f"line{li}" if lines else "text"))
-            li += 1
-        run.assets.extend(chosen)
-    _write_credits(Path(workdir), run.assets)
-    return run.assets
+            log.warning("segment %s: falling back to cards (%s)", seg.index, exc)
+            got = []
+        if len(got) < slots or not got:
+            got = _cards_only(cfg, script, seg, slots, ordinal, got)
+        result.extend(got)
+    try:
+        _write_credits(workdir, result)
+    except Exception as exc:
+        log.warning("could not write credits.json: %s", exc)
+    return result
+
+
+def _cards_only(cfg, script: Script, seg: Segment, slots: int, ordinal: int,
+                have: List[VisualAsset]) -> List[VisualAsset]:
+    """Top up a segment to ``slots`` assets using only local cards (used after any failure)."""
+    out = list(have)
+    helper = _CardMaker(cfg, script, Path(have[0].path).parent if have else _fallback_dir(cfg, script))
+    kinds = ["data" if has_data_card(seg) else "auto", "icon"] + ["line%d" % i for i in range(max(0, slots))]
+    for kind in kinds:
+        if len(out) >= slots and out:
+            break
+        a = helper.card_asset(seg, len(out) + 1 + 50, kind, ordinal)
+        if asset_ok(a):
+            out.append(a)
+    while not out or len(out) < slots:
+        a = helper.card_asset(seg, len(out) + 1 + 60, "text", ordinal)
+        out.append(a)
+    return out
+
+
+def _fallback_dir(cfg, script: Script) -> Path:
+    d = Path(cfg.root) / "work" / "visuals_fallback"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+class _CardMaker(_Run):
+    """Card-only subset of _Run (no network, no caches)."""
+
+    def __init__(self, cfg, script: Script, directory: Path):
+        self.cfg = cfg
+        self.script = script
+        self.language = script.language
+        self.dir = Path(directory)
+        self.dir.mkdir(parents=True, exist_ok=True)
 
 
 def _write_credits(workdir: Path, assets: List[VisualAsset]) -> None:
@@ -282,4 +501,5 @@ def _write_credits(workdir: Path, assets: List[VisualAsset]) -> None:
         seen.add(key)
         credits.append({"segment": a.segment, "provider": a.provider, "author": a.author, "license": a.license,
                         "license_url": a.license_url, "source_url": a.source_url, "description": a.description})
+    workdir.mkdir(parents=True, exist_ok=True)
     (workdir / "credits.json").write_text(json.dumps(credits, ensure_ascii=False, indent=2), encoding="utf-8")

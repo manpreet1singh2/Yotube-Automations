@@ -56,6 +56,8 @@ More about how it is used: [GEMINI.md](GEMINI.md).
    | `PEXELS_API_KEY` | optional, Step 6 |
    | `PIXABAY_API_KEY` | optional, Step 6 |
 
+   These are the only secrets. The first four are required. `GITHUB_TOKEN` (used to open the failure issue and save history) is provided by GitHub automatically; you add nothing for it.
+
 The repository is public, but secrets are hidden: nobody can read them, and they are not shown in logs.
 
 ## Step 6. Optional free picture keys (more pictures and clips)
@@ -64,6 +66,12 @@ The repository is public, but secrets are hidden: nobody can read them, and they
 - **Pixabay:** sign up free at https://pixabay.com/api/docs/ and copy the key (shown on that page when logged in).
 
 Add them as `PEXELS_API_KEY` and `PIXABAY_API_KEY`. Without them the channel still works using Wikimedia Commons and designed graphics. See [MEDIA_LICENSES.md](MEDIA_LICENSES.md).
+
+## Step 6b. Check that everything is connected (1 minute)
+
+1. Actions tab > **Daily video** > **Run workflow**. Tick **Only check the setup (preflight)**, then run.
+2. Open the run. The summary shows a table: each secret present, Gemini key valid (and which model it will use), YouTube login works (and the **name of your channel**), ffmpeg, voice models, fonts and Hindi text shaping.
+3. Every line must say `pass`. A `FAIL` line says exactly what to fix (for example "secret YOUTUBE_REFRESH_TOKEN MISSING"). This check uploads nothing and uses almost no quota. Every daily run also does the same check first and shows it in its summary.
 
 ## Step 7. First test: a dry run
 
@@ -79,11 +87,45 @@ If a run fails, open it, click the red step and read the last lines. A message "
 
 ## Step 8. Switching on
 
-The channel publishes automatically once the secrets exist: every day the workflow starts at about 17:45 IST (so the upload lands around 18:30 IST) and tries again at 20:00 IST if needed. GitHub can delay scheduled runs by many minutes. To test the real upload once, run the workflow manually and **untick Dry run**. The first real video goes out immediately. Check YouTube Studio afterwards.
+The channel publishes automatically once the secrets exist: every day the workflow starts at about 17:45 IST (so the upload lands around 18:30 IST) and tries again at 20:00 IST and 22:15 IST if the earlier run failed. GitHub can delay scheduled runs by many minutes. To test the real upload once, run the workflow manually and **untick Dry run**. The first real video goes out immediately. Check YouTube Studio afterwards.
 
 GitHub switches off scheduled workflows after 60 days with no repository activity. The daily run commits `data/history.json` back to `main`, which counts as activity, so this should not happen while videos are being made. If a "Disabled" notice ever appears on the Actions tab, click **Enable workflow**.
 
-## Stop switch
+## Voice
+
+The default voice is **Piper**: free, runs inside GitHub, no daily limit. The voice files (about 60 MB each) are downloaded on the first run and then cached. Google's **Gemini voice is opt-in** because its free tier allows only a few requests per day: to try it, change `engine_order` under `voice:` in `config/channel.yaml` to `["gemini", "piper"]`. Details: [VOICE_AND_VIDEO.md](VOICE_AND_VIDEO.md).
+
+## When a day fails (what you will see)
+
+The system is built to fix itself, so most problems never reach you:
+
+1. **Another subject.** If today's subject cannot make a good video (too few sources, the AI fact-check rejects the script) it silently tries the next-best subject, up to 3 per run.
+2. **Another run.** If the whole run fails, the next scheduled slot the same day (20:00 and 22:15 IST) tries again and skips subjects that already failed.
+3. **Self-repair.** If a video was uploaded but the run died before saving, the next run finds the video on YouTube and records it. It never uploads a second one.
+
+If all three runs fail, no video is posted that day and nothing is made up. You will then see:
+
+- A **red cross** on the run in the Actions tab.
+- A **GitHub issue** called "Daily video run failed" (label `daily-run-failed`) with the reason, the subjects tried and a link to the run. GitHub emails you when it is created (make sure email notifications for your repository are on at https://github.com/settings/notifications). One issue is reused: it is updated by later failures and **closed automatically** after the next successful run.
+- On every run, a **summary page** (open the run): subject, language, length, a table of quality checks, and the video link or the failure reason.
+- In `data/history.json` the day is marked `published: false` with the reason. That never blocks a retry and is replaced when a video is published.
+
+Common reasons and your action:
+
+| Reason shown | What to do |
+|---|---|
+| `Gemini is unavailable (quota or outage)` | Nothing: free quota resets daily and later slots retry. If it repeats for days, check the key (run the preflight). |
+| `refresh token was rejected` | Run `scripts/youtube_auth.py` again and replace the `YOUTUBE_REFRESH_TOKEN` secret (Step 4-5). |
+| `secret ... MISSING` | Add the secret (Step 5). |
+| `No subject could be turned into a video` | Usually temporary. Look at the subjects tried; nothing to do unless it happens daily. |
+
+## How to stop the channel
+
+- **Quickest:** repository > Settings > Secrets and variables > Actions > **Variables** > New variable: `CHANNEL` = `off`. All runs are skipped (they show as "skipped"). Delete the variable to resume.
+- Or: Actions tab > **Daily video** > the `...` menu > **Disable workflow**.
+- To make YouTube stop showing videos, change `publish.privacy` or delete videos in YouTube Studio; stopping the workflow does not remove existing videos.
+
+## Stop switch (details)
 
 Repository > **Settings > Secrets and variables > Actions > Variables > New repository variable**: name `CHANNEL`, value `off`. The daily workflow then skips everything. Delete the variable (or set another value) to resume. You can also disable the workflow in the Actions tab.
 

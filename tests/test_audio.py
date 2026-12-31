@@ -130,6 +130,26 @@ def test_gemini_split_group_cuts_segments_at_pauses():
     assert [len(c.sentences) for c in clips] == [2, 1]
 
 
+def test_align_boundaries_survives_long_pauses_inside_sentences():
+    """Live Gemini audio pauses 1 s+ inside sentences; the joint alignment must still cut at the right places."""
+    rng = np.random.RandomState(1)
+    # four sentences of 3,5,3,5 s of speech; each has a 0.9 s pause inside, true boundaries have 0.6 s gaps
+    def sent(sec):
+        return np.concatenate([_burst(sec / 2, 200 + rng.randint(100)), W.silence(0.9), _burst(sec / 2, 250)])
+    parts = [sent(3), sent(5), sent(3), sent(5)]
+    gap = W.silence(0.6)
+    x = np.concatenate([parts[0], gap, parts[1], gap, parts[2], gap, parts[3]])
+    truth, acc = [], 0
+    for p in parts[:-1]:
+        acc += len(p)
+        truth.append(acc + len(gap) // 2)
+        acc += len(gap)
+    cuts = W.align_boundaries(x, [30, 50, 30, 50])
+    assert len(cuts) == 3
+    # an internal pause may win only if the speech proportions say so; the proportions here are exact
+    assert all(abs(c - t) < 0.5 * W.SR for c, t in zip(cuts, truth))
+
+
 # ------------------------------------------------------------------ cache key and engine order
 
 def test_cache_key_depends_on_engine_voice_language_text():
@@ -260,6 +280,8 @@ def test_gemini_request_uses_header_key_and_decodes_pcm(monkeypatch):
     assert seen["headers"]["x-goog-api-key"] == "SECRET-KEY-123"
     assert "SECRET" not in seen["url"] and "key=" not in seen["url"]
     assert seen["body"]["generationConfig"]["responseModalities"] == ["AUDIO"]
+    # nothing but the narration may be sent: instruction text was read aloud by the model in live tests
+    assert seen["body"]["contents"][0]["parts"][0]["text"] == "Hello world."
     assert abs(len(x) - 96000) < 100  # 2 s at 24 kHz resampled to 48 kHz
 
 
@@ -303,3 +325,47 @@ def test_real_piper_speaks_with_good_timings(lang, tmp_path):
         assert c.sentences[0]["start"] >= 0 and c.sentences[-1]["end"] <= c.duration
         x, sr = W.read_wav(Path(c.path))
         assert sr == 48000 and float(np.max(np.abs(x))) < 0.96 and float(np.max(np.abs(x))) > 0.1
+
+
+# ------------------------------------------------------------------ robustness
+
+def test_clean_text_strips_emoji_and_control_characters():
+    assert T.clean_text("Hello \U0001F600 world\x07!\n\nNext") == "Hello world !  Next".replace("!  ", "! ")
+
+
+def test_truncated_known_voice_is_not_treated_as_cached(tmp_path):
+    (tmp_path / "en_US-joe-medium.onnx").write_bytes(b"x" * 2_000_000)
+    (tmp_path / "en_US-joe-medium.onnx.json").write_bytes(b"{}" * 10)
+    assert not engines.piper_cached(tmp_path, "en_US-joe-medium")
+
+
+def test_voice_download_verifies_checksum_and_reports_clearly(tmp_path, monkeypatch):
+    import requests
+
+    class R:
+        headers = {"Content-Length": "6284"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, n):
+            yield b"x" * 6284  # right size, wrong content
+
+    monkeypatch.setattr(requests, "get", lambda *a, **k: R())
+    monkeypatch.setattr(engines.time, "sleep", lambda s: None)
+    with pytest.raises(engines.EngineError) as e:
+        engines.download_piper_voice(tmp_path, "en_US-joe-medium")
+    assert "checksum" in str(e.value) and "huggingface.co" in str(e.value)
+    assert not list(tmp_path.glob("*.part"))
+
+
+def test_default_pace_matches_configured_words_per_minute():
+    cfg = make_cfg()
+    assert cfg.get("voice.piper_length_scale.en") > 1.1 and cfg.get("voice.piper_length_scale.hi") > 1.1
+    assert 148 <= cfg.get("voice.words_per_minute.en") <= 158 and 138 <= cfg.get("voice.words_per_minute.hi") <= 148

@@ -95,8 +95,17 @@ _ITEM_PROPS = ("P19", "P27", "P106", "P108", "P1830", "P169", "P488", "P69")
 
 
 def _claims(entity: Dict[str, Any], prop: str) -> List[Dict[str, Any]]:
-    return [c for c in entity.get("claims", {}).get(prop, []) if c.get("rank") != "deprecated"
-            and c.get("mainsnak", {}).get("snaktype") == "value"]
+    """Usable claims only: tolerates missing or malformed Wikidata structures."""
+    out = []
+    claims = entity.get("claims", {}) if isinstance(entity, dict) else {}
+    for c in (claims.get(prop, []) if isinstance(claims, dict) else []):
+        try:
+            snak = c["mainsnak"]
+            if c.get("rank") != "deprecated" and snak.get("snaktype") == "value" and "value" in snak["datavalue"]:
+                out.append(c)
+        except (KeyError, TypeError, AttributeError):
+            continue
+    return out
 
 
 def _item_ids(entity: Dict[str, Any]) -> List[str]:
@@ -104,12 +113,14 @@ def _item_ids(entity: Dict[str, Any]) -> List[str]:
     for prop in _ITEM_PROPS + ("P2218",):
         for c in _claims(entity, prop):
             v = c["mainsnak"]["datavalue"]["value"]
+            if not isinstance(v, dict):
+                continue
             if prop == "P2218":
-                unit = v.get("unit", "")
+                unit = str(v.get("unit", ""))
                 if unit.startswith("http"):
                     ids.append(unit.rsplit("/", 1)[-1])
-            elif isinstance(v, dict) and "id" in v:
-                ids.append(v["id"])
+            elif "id" in v:
+                ids.append(str(v["id"]))
     return list(dict.fromkeys(ids))
 
 
@@ -132,7 +143,7 @@ def _enwiki(ent: Optional[Dict[str, Any]]) -> str:
 
 
 def format_time(value: Dict[str, Any]) -> str:
-    raw = value.get("time", "")
+    raw = str(value.get("time", "")) if isinstance(value, dict) else ""
     m = re.match(r"([+-])(\d+)-(\d\d)-(\d\d)", raw)
     if not m:
         return raw
@@ -148,8 +159,11 @@ def format_time(value: Dict[str, Any]) -> str:
 
 def _qualifier_time(claim: Dict[str, Any], prop: str) -> str:
     for snak in claim.get("qualifiers", {}).get(prop, []):
-        if snak.get("snaktype") == "value":
-            return format_time(snak["datavalue"]["value"])
+        try:
+            if snak.get("snaktype") == "value":
+                return format_time(snak["datavalue"]["value"])
+        except (KeyError, TypeError, AttributeError):
+            continue
     return ""
 
 
@@ -184,7 +198,9 @@ def extract_facts(entity: Dict[str, Any], labels: Dict[str, Dict[str, Any]]) -> 
 
     for prop in ("P569", "P570"):
         for c in _claims(entity, prop)[:1]:
-            facts.append({"label": _PROPS[prop], "value": format_time(c["mainsnak"]["datavalue"]["value"])})
+            when = format_time(c["mainsnak"]["datavalue"]["value"])
+            if when:
+                facts.append({"label": _PROPS[prop], "value": when})
     for prop in ("P19", "P27", "P106", "P69", "P108", "P1830", "P169", "P488"):
         vals = names(prop)
         if vals:
@@ -192,21 +208,25 @@ def extract_facts(entity: Dict[str, Any], labels: Dict[str, Dict[str, Any]]) -> 
     worth = []
     for c in _claims(entity, "P2218"):
         v = c["mainsnak"]["datavalue"]["value"]
-        unit = v.get("unit", "").rsplit("/", 1)[-1]
+        if not isinstance(v, dict) or not v.get("amount"):
+            continue
+        unit = str(v.get("unit", "")).rsplit("/", 1)[-1]
         when = _qualifier_time(c, "P585")
-        worth.append((when, _money(v.get("amount", ""), _label(labels.get(unit), unit)), when))
+        worth.append((when, _money(str(v.get("amount", "")), _label(labels.get(unit), unit)), when))
     for when, text, _ in sorted(worth, key=lambda t: t[0], reverse=True)[:6]:
         facts.append({"label": "Net worth", "value": text + (" (as of %s)" % when if when else " (date not stated)")})
 
     related = {"companies": [], "places": []}
     for prop in ("P108", "P1830", "P169", "P488"):
         for c in _claims(entity, prop):
-            qid = c["mainsnak"]["datavalue"]["value"].get("id", "")
+            v = c["mainsnak"]["datavalue"]["value"]
+            qid = v.get("id", "") if isinstance(v, dict) else ""
             lab, title = _label(labels.get(qid)), _enwiki(labels.get(qid))
             if lab and (lab, title) not in related["companies"]:
                 related["companies"].append((lab, title))
     for c in _claims(entity, "P19"):
-        qid = c["mainsnak"]["datavalue"]["value"].get("id", "")
+        v = c["mainsnak"]["datavalue"]["value"]
+        qid = v.get("id", "") if isinstance(v, dict) else ""
         lab = _label(labels.get(qid))
         if lab:
             related["places"].append((lab, _enwiki(labels.get(qid))))
@@ -214,15 +234,70 @@ def extract_facts(entity: Dict[str, Any], labels: Dict[str, Dict[str, Any]]) -> 
 
 
 def fetch_person_facts(client, qid: str) -> Optional[Dict[str, Any]]:
+    """Facts for a Wikidata item. None when the item is missing or unusable. Network errors propagate
+    (the caller decides); malformed claim structures never do."""
     ents = fetch_entities(client, [qid])
     entity = ents.get(qid)
-    if not entity or "missing" in entity or not entity.get("claims"):
+    if not isinstance(entity, dict) or "missing" in entity or not entity.get("claims"):
         return None
-    labels = fetch_entities(client, _item_ids(entity))
-    result = extract_facts(entity, labels)
+    try:
+        labels = fetch_entities(client, _item_ids(entity))
+        result = extract_facts(entity, labels)
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return None
     result["qid"] = qid
+    result["enwiki"] = _enwiki(entity)
     return result
 
 
 def today_iso() -> str:
     return dt.date.today().isoformat()
+
+
+# ---- companies mentioned in a person's article ----------------------------------------------------
+_COMPANY_CAT = re.compile(r"compan|conglomerate|corporation|\bbrands?\b|retailers|manufacturers|holding|start-?ups|"
+                          r"airlines|\bbanks\b|\bfirms\b|enterprises|multinational|chaebol|zaibatsu|e-commerce", re.I)
+_NOT_COMPANY_CAT = re.compile(r"people|births|deaths|alumni|players|teams|franchises|films|songs|albums|"
+                              r"universities|schools|colleges|stadiums|amusement|theme park|resorts|slums|"
+                              r"villages|cities|districts|neighbou?rhoods|towns|rivers|lists of|magazines|newspapers|"
+                              r"websites|publications|rankings|awards", re.I)
+
+
+def linked_titles(client, title: str) -> List[str]:
+    data = client.wikipedia({"action": "query", "prop": "links", "titles": title, "pllimit": "max",
+                             "plnamespace": 0, "redirects": 1})
+    out: List[str] = []
+    for page in data.get("query", {}).get("pages", []):
+        out += [l["title"] for l in page.get("links", []) if l.get("title")]
+    return out
+
+
+def company_like(client, titles: List[str]) -> Dict[str, bool]:
+    """title -> True when the article sits in company-type Wikipedia categories (and not team/place ones)."""
+    result: Dict[str, bool] = {}
+    for i in range(0, len(titles), 20):
+        chunk = titles[i:i + 20]
+        data = client.wikipedia({"action": "query", "prop": "categories", "titles": "|".join(chunk),
+                                 "cllimit": "max", "clshow": "!hidden", "redirects": 1})
+        q = data.get("query", {})
+        names = {x["to"]: x["from"] for x in q.get("redirects", [])}
+        for page in q.get("pages", []):
+            cats = [c.get("title", "") for c in page.get("categories", [])]
+            ok = any(_COMPANY_CAT.search(c) for c in cats) and not any(_NOT_COMPANY_CAT.search(c) for c in cats)
+            result[page.get("title", "")] = ok
+            if page.get("title") in names:
+                result[names[page["title"]]] = ok
+    return result
+
+
+def lead_companies(client, page_title: str, text: str, extra: List[str], limit: int = 3) -> List[str]:
+    """Companies a person is associated with, in the order the article's lead mentions them, then `extra`
+    (Wikidata employers/owned companies). Every title is checked to be company-like."""
+    lead = text[:3500]
+    linked = [t for t in linked_titles(client, page_title) if t != page_title and t in lead]
+    linked.sort(key=lambda t: lead.index(t))
+    cands = list(dict.fromkeys(linked[:15] + list(extra)))
+    if not cands:
+        return []
+    flags = company_like(client, cands)
+    return [t for t in cands if flags.get(t)][:limit]

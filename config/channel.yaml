@@ -17,8 +17,9 @@ duration:                          # seconds, of the finished video
 
 gemini:
   # First model in each list that the key can actually call is used (checked with models.list).
-  text_models: ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash-lite", "gemini-flash-latest"]
-  review_models: ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash-lite", "gemini-flash-latest"]
+  text_models: ["gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-flash-latest"]
+  review_models: ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-latest"]
+  fast_models: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-flash-latest"]  # cheap bulk steps (fact extraction)
   tts_models: ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts"]
   use_search_grounding: true       # only used if the key's free tier allows it; otherwise skipped
   requests_per_minute: 8
@@ -27,6 +28,7 @@ gemini:
 research:
   max_news_age_days: 10
   min_sources: 3                   # a topic with fewer independent sources is rejected
+  max_topic_attempts: 3            # subjects tried in one run if one fails before rendering (too few sources, failed review)
   avoid_repeat_days: 365           # do not repeat a subject within this many days
   feeds_file: "config/feeds.yaml"
   people_file: "config/people.yaml"
@@ -37,15 +39,17 @@ voice:
   # One engine is used for the whole video; if it fails part-way the next one redoes everything.
   engine_order: ["piper"]
   gemini_voice: {en: "Charon", hi: "Charon"}
-  gemini_batch_words: 330             # segments per Gemini request, to spend few requests
+  gemini_batch_words: 600             # ~3 requests per video (live-tested with 300 and 659 words)
   gemini_min_seconds_between_requests: 21
   # Licences checked on the model cards: en_US-joe-medium is CC0, hi_IN-rasa_male-medium is CC BY 4.0
   # (AI4Bharat Rasa: credit it in the description of Hindi videos). The ryan/pratham voices are NC-SA: do not use.
   piper_voice: {en: "en_US-joe-medium", hi: "hi_IN-rasa_male-medium"}
   # Attribution added to the video description when the voice licence requires it.
   credit: {hi: "Voice model: Piper hi_IN-rasa_male-medium, trained on the AI4Bharat Rasa dataset (CC BY 4.0)."}
-  piper_length_scale: {en: 1.0, hi: 1.0}  # >1 is slower
-  words_per_minute: {en: 150, hi: 135}  # first estimate only; real audio is always measured
+  piper_length_scale: {en: 1.25, hi: 1.24}  # >1 is slower; tuned for a calm documentary pace (~153 / ~143 wpm)
+  words_per_minute: {en: 153, hi: 143}  # measured for Piper at the length_scale above; real audio is always measured
+  # Measured 2026-12-31 on the offline fixture scripts (clip length incl. pauses). Use for a better first estimate.
+  words_per_minute_by_engine: {piper: {en: 153, hi: 143}, gemini: {en: 154, hi: 179}}
 
 visuals:
   # Licences allowed for third-party media. CC BY-SA is off by default because it can

@@ -29,7 +29,13 @@ def _protect(text: str) -> str:
     return text
 
 
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200d\u20e3\U000E0000-\U000E007F]")
+_CTRL = re.compile("[\x00-\x08\x0b-\x1f\x7f]")
+
+
 def clean_text(text: str) -> str:
+    text = _EMOJI.sub("", text)
+    text = _CTRL.sub(" ", text)
     text = re.sub(r"[*_`#]+", "", text)
     text = text.replace("\u200b", "").replace("\u200d", "")
     return re.sub(r"\s+", " ", text).strip()

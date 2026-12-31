@@ -44,9 +44,12 @@ TEXT = {
 }
 
 
+_CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b\u2060\ufeff\ud800-\udfff]")
+
+
 def clean(text: Any) -> str:
     """Remove characters YouTube rejects and collapse whitespace."""
-    text = str(text or "").replace("<", "").replace(">", "")
+    text = _CONTROL.sub("", str(text or "")).replace("<", "").replace(">", "")
     return re.sub(r"[ \t]+", " ", text).strip()
 
 
@@ -169,7 +172,7 @@ def _assemble(opening, chapters, sources, credits, tx) -> str:
 
 
 def clean_block(text: str) -> str:
-    return text.replace("<", "").replace(">", "")
+    return _CONTROL.sub("", text).replace("<", "").replace(">", "")
 
 
 def build_description(script, pack, assets, result, tx) -> str:
@@ -209,7 +212,7 @@ def build_tags(script_tags, default_tags) -> List[str]:
     seen = set()
     total = 0
     for raw in list(script_tags or []) + list(default_tags or []):
-        tag = _one_line(raw).replace(",", "")[:TAG_MAX_LEN].strip()
+        tag = _one_line(raw).replace(",", "").replace('"', "")[:TAG_MAX_LEN].strip()
         if not tag or tag.lower() in seen:
             continue
         cost = len(tag) + (2 if " " in tag else 0) + 1  # quotes for spaces, comma separator

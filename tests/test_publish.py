@@ -341,7 +341,7 @@ def test_workflow_parses(name):
 def test_daily_has_guards():
     data = yaml.safe_load((ROOT / ".github" / "workflows" / "daily.yml").read_text(encoding="utf-8"))
     on = data.get("on", data.get(True))
-    assert len(on["schedule"]) == 2 and "workflow_dispatch" in on
+    assert len(on["schedule"]) == 3 and "workflow_dispatch" in on
     assert data["concurrency"]["cancel-in-progress"] is False
     assert data["permissions"]["contents"] == "write"
     job = data["jobs"]["make-video"]
@@ -353,3 +353,69 @@ def test_actionlint():
     res = subprocess.run(["actionlint", str(ROOT / ".github/workflows/daily.yml"),
                           str(ROOT / ".github/workflows/ci.yml")], capture_output=True, text=True)
     assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_daily_workflow_resilience_wiring():
+    text = (ROOT / ".github" / "workflows" / "daily.yml").read_text(encoding="utf-8")
+    data = yaml.safe_load(text)
+    assert data["permissions"]["issues"] == "write"
+    assert data["jobs"]["make-video"]["env"]["PYTHONUNBUFFERED"] == "1"
+    assert "pytest" not in text  # tests belong to ci.yml
+    assert ".cache/piper" in text and ".cache/tts" in text
+    assert "daily-run-failed" in text and "GITHUB_STEP_SUMMARY" not in text  # summary is written by the CLI
+    inputs = (data.get("on") or data.get(True))["workflow_dispatch"]["inputs"]
+    assert {"dry_run", "kind", "language", "preflight"} <= set(inputs)
+
+
+# ---------- mode decision (YouTube secrets missing) ----------
+
+def _mode(**env):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ci_mode", ROOT / "scripts" / "ci_mode.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    base = {"EVENT_NAME": "schedule", "HAVE_YT_ID": "true", "HAVE_YT_SECRET": "true", "HAVE_YT_TOKEN": "true"}
+    base.update(env)
+    return mod.decide(base)
+
+
+def test_mode_scheduled_with_all_secrets_publishes():
+    out = _mode()
+    assert out["mode"] == "publish" and out["dry"] == "false" and out["run"] == "true"
+
+
+def test_mode_scheduled_without_secrets_dry_runs_once_per_day():
+    first = _mode(HAVE_YT_TOKEN="false", DRY_ARTIFACTS_TODAY="0")
+    assert first["mode"] == "auto_dry" and first["dry"] == "true" and "YouTube secrets missing: dry run only" in first["message"]
+    assert "YOUTUBE_REFRESH_TOKEN" in first["message"]
+    later = _mode(HAVE_YT_ID="false", DRY_ARTIFACTS_TODAY="1")
+    assert later["mode"] == "skip" and later["run"] == "false"
+
+
+def test_mode_manual_publish_without_secrets_fails_fast():
+    out = _mode(EVENT_NAME="workflow_dispatch", INPUT_DRY_RUN="false", HAVE_YT_SECRET="false")
+    assert out["mode"] == "fail" and out["run"] == "false" and "YouTube secrets missing" in out["message"]
+
+
+def test_mode_manual_dry_and_preflight_never_need_secrets():
+    assert _mode(EVENT_NAME="workflow_dispatch", INPUT_DRY_RUN="true", HAVE_YT_ID="false")["mode"] == "dry_run"
+    assert _mode(EVENT_NAME="workflow_dispatch", INPUT_PREFLIGHT="true", HAVE_YT_ID="false")["mode"] == "preflight"
+
+
+def test_daily_workflow_decides_before_installing_and_never_rebases():
+    text = (ROOT / ".github" / "workflows" / "daily.yml").read_text(encoding="utf-8")
+    assert text.index("scripts/ci_mode.py") < text.index("actions/setup-python")
+    assert "dry-run-${{ steps.mode.outputs.day }}" in text
+    assert "git pull --rebase" not in text and "merge_history.py" in text
+
+
+# ---------- metadata hardening ----------
+
+def test_control_characters_removed_but_hindi_joiners_kept():
+    assert metadata.clean("a\x00b\u200bc\x07d") == "abcd"
+    assert "\u200d" in metadata.clean("क्\u200dष")
+
+
+def test_can_upload_scope():
+    assert youtube.can_upload("https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.force-ssl")
+    assert not youtube.can_upload("https://www.googleapis.com/auth/youtube.readonly")

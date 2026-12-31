@@ -35,6 +35,31 @@ The licence is read from the Commons `extmetadata` (`LicenseShortName`, `UsageTe
 `Restrictions`, `NonFree`, `Categories`), HTML is stripped from the artist, and large files are fetched as the API's
 1920 px thumbnail rendering.
 
+### How relevance and wrong-person safety work (deterministic, tested)
+
+* Sources per named subject: the Wikipedia article's lead image and article images, the subject's own Commons
+  category (people: exact category only; companies/places: also up to three useful sub-categories such as
+  headquarters, factory, store, skyline), and a Commons search for the exact name.
+* **People.** A file is used only when one of these ties it to that person: Commons structured data `depicts`
+  (P180) lists their Wikidata id; it is the article's lead image; it sits in their own Commons category; their full name is
+  in the file title; or their full name is in the description/categories. A file is refused when structured data
+  says it depicts someone else, or when only a category carries the name while the description names other
+  people. Titles with "and / with / meets / group" score lower, so solo portraits win.
+* **Generic b-roll** (industry/concept): Commons search by `visual_query`; at least two thirds of the query's
+  informative words must appear in the title, description or categories, the photo must be landscape, and
+  recent (2008+) photos are preferred. After download, pictures that look like text/diagrams/scans (two-tone
+  histogram, mostly white page) or are blurry/flat are rejected.
+* Always rejected by title: logos, wordmarks, seals, coats of arms, icons, signatures, stamps, coins/banknotes, maps,
+  flags, diagrams, charts, infographics, screenshots, posters, covers, scans, documents, paintings/drawings/engravings.
+* **Logos: decision.** Logos are never used, even when a file is tagged public domain: simple-text logos can be
+  free of copyright but are still trademarks, and "unsure" was the stated rule. Companies are shown through
+  buildings, products, factories, people and cards.
+* **Commons video (WebM/OGV): not used.** The render step passes `media="video"` files straight to ffmpeg, which
+  decodes VP8/VP9/Theora, but ffmpeg is not installed on the dev Mac so this could not be tested, and Commons
+  clips are mostly low-resolution amateur footage and large originals. Revisit only with a measured benefit.
+* Each picture may appear twice in a video (three times only if fewer than 8 usable pictures exist), never closer
+  than three segments apart.
+
 ## 2. Optional stock: Pexels and Pixabay
 
 Only used when the free API key is set as a secret (`PEXELS_API_KEY`, `PIXABAY_API_KEY`), only for
@@ -84,5 +109,7 @@ Attribution lives in the description, not in the video frames.
 * **Photos of other people in a picture.** Group photos may include people who are not the subject; scoring prefers
   solo portraits but cannot guarantee it.
 * **Music/voice** are outside this module.
+* **Failure behaviour.** `gather()` never raises for network or media problems and has a time budget
+  (`visuals.time_budget_seconds`, default 720); after it, remaining segments get generated cards.
 * **Not legal advice.** The channel owner is responsible for the final use. YouTube's own rules (reused content,
   inauthentic content, altered or synthetic content disclosure) still apply.

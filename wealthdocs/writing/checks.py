@@ -8,8 +8,8 @@ from ..models import CLAIM_KINDS, SECTIONS, VISUAL_KINDS, Check, ResearchPack, S
 from . import rules
 
 SOURCED_KINDS = ("fact", "opinion", "prediction", "possibility")
-CURRENCY_FIGURE = re.compile(r"(\$|€|₹|£|\d|percent|per cent|million|billion|trillion)", re.I)
-YEAR = re.compile(r"\b(1[5-9]\d\d|20\d\d)\b|\bas of\b", re.I)
+CURRENCY_FIGURE = re.compile(r"(\$|€|₹|£|\bpercent\b|\bper cent\b|\bmillions?\b|\bbillions?\b|\btrillions?\b|\d\s*(?:%|dollars|thousand)|\bthousand dollars\b)", re.I)
+YEAR = re.compile(r"\b(1[5-9]\d\d|20\d\d)s?\b|\bas of\b|\b(?:last|this|next|coming) (?:year|fiscal year|decade)\b|\b(?:early|late|mid)[- ]?(?:1[5-9]|20)\d0s\b", re.I)
 
 
 def target_words(cfg: Any, language: str) -> float:

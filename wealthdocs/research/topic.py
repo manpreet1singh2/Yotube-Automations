@@ -11,7 +11,8 @@ import yaml
 
 from ..config import Config
 from ..models import NewsItem, Topic
-from . import themes
+from . import evidence, themes
+from .errors import NoTopic, SourcesDown
 from .clients import fixtures_dir
 
 log = logging.getLogger("wealthdocs.research")
@@ -45,6 +46,8 @@ def news_mentions(person: Dict[str, str], news: List[NewsItem]) -> List[NewsItem
     variants = name_variants(person)
     if not variants:
         return []
+    if person["name"].casefold() in evidence.AMBIGUOUS_NAMES:  # many people share the name: need context
+        news = [n for n in news if evidence.BUSINESS_CONTEXT.search(n.title + " " + n.summary)]
     rx = re.compile(r"(?<![A-Za-z])(?:%s)(?![A-Za-z])" % "|".join(re.escape(n) for n in variants), re.I)
     return [n for n in news if rx.search(n.title) or rx.search(n.summary)]
 
@@ -89,13 +92,16 @@ def _documentary(cfg: Config, llm, history, date: dt.date, language: str, news: 
     for window in sorted({days, days // 2, 90, 30, 0}, reverse=True):
         if window > days:
             continue
-        recent = {s.casefold() for s in history.recent_subjects(window, today=date)} if window > 0 else set()
+        recent = {s.casefold() for s in history.recent_subjects(window, today=date)}
         candidates = [p for p in _rotation(pool, date) if not _is_recent(p, recent)]
         if not candidates:
             continue
         timely = [(p, news_mentions(p, news)) for p in candidates]
-        timely = [(p, hits) for p, hits in timely if hits]
-        timely.sort(key=lambda t: -len(t[1]))  # stable: ties keep the rotation order
+        # A person who is in the news only for allegations is not a "timely" pick: the film would rest on
+        # unproven claims. Such news is still passed on (flagged) when the person is chosen anyway.
+        timely = [(p, hits) for p, hits in timely
+                  if any(not evidence.is_allegation(n.title, n.summary) for n in hits)]
+        timely.sort(key=lambda t: -sum(not evidence.is_allegation(n.title, n.summary) for n in t[1]))
         if timely:
             chosen, news_hits = timely[0]
             if not cfg.mock and llm is not None and len(timely) > 1:
@@ -109,7 +115,9 @@ def _documentary(cfg: Config, llm, history, date: dt.date, language: str, news: 
     name = chosen["name"]
     if news_hits:
         reason = "%s is in the news now: %s." % (name, "; ".join(
-            "%s (%s)" % (n.title, n.publisher or "news") for n in news_hits[:3]))
+            "%s (%s%s%s)" % (n.title, n.publisher or "news", ", " + n.published[:10] if n.published else "",
+                             ", ALLEGATION - unproven" if evidence.is_allegation(n.title, n.summary) else "")
+            for n in news_hits[:3]))
     else:
         reason = "%s is not in today's headlines; chosen by the daily rotation of well-documented wealth stories." % name
     return Topic(kind="documentary", language=language, slug="documentary-" + themes.slugify(name),
@@ -141,7 +149,7 @@ def _ask_llm_theme(llm, news: List[NewsItem], clusters: List[themes.Cluster]) ->
 
 
 def _validate_llm_theme(choice: Dict[str, Any], news: List[NewsItem],
-                        clusters: List[themes.Cluster]) -> Optional[Tuple[str, str, List[NewsItem], List[str]]]:
+                        clusters: List[themes.Cluster]) -> Optional[Tuple[str, str, List[NewsItem], List[str], List[str]]]:
     """Return (theme, title, supporting items, wiki titles) or None when the news does not support it."""
     theme = str(choice.get("theme") or "").strip()
     title = str(choice.get("title") or "").strip()
@@ -149,7 +157,7 @@ def _validate_llm_theme(choice: Dict[str, Any], news: List[NewsItem],
     cluster = by_key.get(str(choice.get("cluster") or ""))
     if cluster is not None:
         items = [news[i] for i in cluster.items]
-        return (theme or cluster.label), title, items, cluster.wiki
+        return (theme or cluster.label), title, items, cluster.wiki, cluster.keywords
     if not theme:
         return None
     try:
@@ -164,7 +172,27 @@ def _validate_llm_theme(choice: Dict[str, Any], news: List[NewsItem],
     unique = list({n.url: n for n in items}.values())
     if len(unique) < themes.MIN_ITEMS or len(themes.distinct_publishers(unique)) < themes.MIN_PUBLISHERS:
         return None
-    return theme, title, unique, []
+    return theme, title, unique, [], keywords
+
+
+def rank_items(items: List[NewsItem], keywords: List[str], limit: int = 10, per_publisher: int = 2) -> List[NewsItem]:
+    """Best evidence first: the theme in the headline, original publisher links, real summaries, then
+    recency. At most `per_publisher` items from one publisher, so one outlet cannot dominate."""
+    def score(n: NewsItem):
+        title_hit = bool(themes.items_match([NewsItem(title=n.title, url=n.url)], keywords)) if keywords else False
+        return (2 if title_hit else 0) + (0 if "news.google.com" in n.url else 2) + (1 if len(n.summary) >= 120 else 0)
+    ordered = sorted(items, key=lambda n: (score(n), n.published), reverse=True)
+    out: List[NewsItem] = []
+    count: Dict[str, int] = {}
+    for n in ordered:
+        k = themes.publisher_key(n.publisher) if hasattr(themes, "publisher_key") else n.publisher
+        if count.get(k, 0) >= per_publisher:
+            continue
+        count[k] = count.get(k, 0) + 1
+        out.append(n)
+        if len(out) >= limit:
+            break
+    return out
 
 
 def _evidence(items: List[NewsItem]) -> str:
@@ -173,30 +201,37 @@ def _evidence(items: List[NewsItem]) -> str:
 
 
 def _opportunity(cfg: Config, llm, history, date: dt.date, language: str, news: List[NewsItem]) -> Topic:
+    if not news:
+        raise SourcesDown("no fresh news items could be fetched (feeds down or empty); "
+                          "an opportunity video needs real news")
     days = int(cfg.get("research.avoid_theme_days", 30))
     recent = history.recent_subjects(days, today=date)
     clusters = themes.build_clusters(news, avoid=recent)
     if not clusters:  # everything supported was used recently: allow reuse rather than publish nothing
         clusters = themes.build_clusters(news)
     if not clusters:
-        raise RuntimeError("no opportunity theme is supported by at least %d news items from %d publishers"
-                           % (themes.MIN_ITEMS, themes.MIN_PUBLISHERS))
+        raise NoTopic("no opportunity theme is supported by at least %d news items from %d publishers"
+                      % (themes.MIN_ITEMS, themes.MIN_PUBLISHERS))
     theme = title = ""
     items: List[NewsItem] = []
     wiki: List[str] = []
+    keywords: List[str] = []
     reason_llm = ""
     if not cfg.mock and llm is not None:
         choice = _ask_llm_theme(llm, news, clusters)
         checked = _validate_llm_theme(choice, news, clusters) if choice else None
+        if checked and themes.is_recent_theme("", checked[0], recent):
+            log.warning("LLM theme %r repeats a recent theme; using the keyword clusters", checked[0])
+            checked = None
         if checked:
-            theme, title, items, wiki = checked
+            theme, title, items, wiki, keywords = checked
             reason_llm = str(choice.get("reason") or "").strip()
         elif choice:
             log.warning("LLM theme %r rejected: not supported by the news", choice.get("theme"))
     if not items:
         c = clusters[0]
-        theme, items, wiki = c.label, [news[i] for i in c.items], c.wiki
-    items = sorted({n.url: n for n in items}.values(), key=lambda n: n.published, reverse=True)
+        theme, items, wiki, keywords = c.label, [news[i] for i in c.items], c.wiki, c.keywords
+    items = rank_items(list({n.url: n for n in items}.values()), keywords)
     pubs = len(themes.distinct_publishers(items))
     reason = "%s%d recent news items from %d publishers point to this theme: %s." % (
         (reason_llm + " ") if reason_llm else "", len(items), pubs, _evidence(items))
@@ -205,10 +240,32 @@ def _opportunity(cfg: Config, llm, history, date: dt.date, language: str, news: 
                  title=title, subject=theme, reason=reason, news=items[:10])
 
 
+class _Excluding:
+    """History view that also treats `exclude` (slugs or subjects rejected earlier today) as recently used."""
+
+    def __init__(self, history, exclude):
+        self._history = history
+        self._exclude = [str(e) for e in exclude]
+
+    def recent_subjects(self, days, today=None):
+        return list(self._history.recent_subjects(days, today=today)) + self._exclude
+
+    def __getattr__(self, name):
+        return getattr(self._history, name)
+
+
 def select_topic(cfg: Config, llm, history, date: dt.date, kind: str, language: str,
-                 news: List[NewsItem]) -> Topic:
+                 news: List[NewsItem], exclude: Optional[List[str]] = None) -> Topic:
+    """`exclude`: slugs/subjects that must not be chosen (e.g. rejected earlier in the same run)."""
+    skip = {str(e).casefold() for e in (exclude or []) if e}
+    if skip:
+        history = _Excluding(history, exclude)
     if kind == "documentary":
-        return _documentary(cfg, llm, history, date, language, news)
-    if kind == "opportunity":
-        return _opportunity(cfg, llm, history, date, language, news)
-    raise ValueError("unknown kind %r" % kind)
+        topic = _documentary(cfg, llm, history, date, language, news)
+    elif kind == "opportunity":
+        topic = _opportunity(cfg, llm, history, date, language, news)
+    else:
+        raise ValueError("unknown kind %r" % kind)
+    if skip and (topic.slug.casefold() in skip or topic.subject.casefold() in skip):
+        raise RuntimeError("no other subject is available: %r was already rejected" % topic.subject)
+    return topic

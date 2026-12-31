@@ -70,7 +70,8 @@ def readable_text(page: str, limit: int = 12000) -> str:
         parser.feed(page)
     except Exception:
         return ""
-    paras = parser.article_paras or parser.all_paras
+    from .evidence import clean_paragraphs
+    paras = clean_paragraphs(parser.article_paras or parser.all_paras)
     body = [p for p in paras if not p.startswith("## ")]
     if sum(len(p) for p in body) < 600:  # too short: probably a stub, a cookie wall or a paywall
         return ""
@@ -81,3 +82,19 @@ def readable_text(page: str, limit: int = 12000) -> str:
         out.append(p)
         total += len(p) + 2
     return html.unescape("\n\n".join(out))
+
+
+_DATE_PATTERNS = (
+    re.compile(r'property=["\']article:published_time["\'][^>]*content=["\']([^"\']+)', re.I),
+    re.compile(r'content=["\']([^"\']+)["\'][^>]*property=["\']article:published_time', re.I),
+    re.compile(r'"datePublished"\s*:\s*"([^"]+)"'),
+)
+
+
+def published_date(page: str) -> str:
+    """ISO date (YYYY-MM-DD) the publisher states for the article, or ''."""
+    for rx in _DATE_PATTERNS:
+        m = rx.search(page[:200000])
+        if m and re.match(r"\d{4}-\d\d-\d\d", m.group(1)):
+            return m.group(1)[:10]
+    return ""

@@ -28,3 +28,5 @@ jobs:
         run: python -m pytest -q
       - name: End-to-end smoke test (offline, no secrets)
         run: python -m wealthdocs run --mock --dry-run
+      - name: "Setup check, offline parts (ffmpeg, fonts, Hindi text shaping)"
+        run: python -m wealthdocs check --offline

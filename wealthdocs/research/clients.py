@@ -47,13 +47,11 @@ class RemoteClient:
         return net.get_json(url, {"format": "json", "mrv": 6, "per_page": 60}, timeout=20)
 
     def page_html(self, url: str, max_bytes: int = 1500000) -> Optional[str]:
-        """Fetch an article page if robots.txt allows it. None when not allowed or not HTML."""
+        """Fetch an article page if robots.txt allows it. None when not allowed or not HTML (PDF etc.)."""
         if not net.robots_allowed(url):
             return None
-        resp = net.get(url, timeout=15, retries=2)
-        if "html" not in resp.headers.get("Content-Type", "").lower():
-            return None
-        return resp.content[:max_bytes].decode(resp.encoding or "utf-8", errors="replace")
+        ctype, data, charset = net.fetch_page_bytes(url, max_bytes)
+        return net.decode_html(data, charset) if data else None
 
 
 class FixtureClient:

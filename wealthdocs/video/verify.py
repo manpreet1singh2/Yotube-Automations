@@ -40,6 +40,9 @@ def verify(cfg, result: RenderResult, script: Script, clips: Sequence[AudioClip]
     checks.append(Check("video_stream_ok", ok_v, str(v)))
     ok_a = bool(a) and a["codec"] == "aac" and a["sample_rate"] == 48000
     checks.append(Check("audio_stream_ok", ok_a, str(a)))
+    if v and a and v.get("duration") and a.get("duration"):
+        checks.append(Check("audio_video_in_sync", abs(v["duration"] - a["duration"]) <= 0.15,
+                            "video %.3fs, audio %.3fs" % (v["duration"], a["duration"])))
 
     # silence inside the narration (intro and outro cards are silent on purpose)
     n0, n1 = plan.narration_start + 0.3, plan.narration_end - 0.3
@@ -78,6 +81,18 @@ def verify(cfg, result: RenderResult, script: Script, clips: Sequence[AudioClip]
     have = {x.segment for x in assets if Path(x.path).exists()}
     miss = [s.index for s in script.segments if s.index not in have]
     checks.append(Check("every_segment_has_visual", not miss, "missing: %s" % miss if miss else "all segments covered"))
+
+    notes_file = path.parent / "render_notes.json"
+    if notes_file.exists():
+        try:
+            import json
+            notes = json.loads(notes_file.read_text(encoding="utf-8"))
+        except ValueError:
+            notes = []
+        checks.append(Check("visual_fallbacks_used", not notes,
+                            "%d visuals dropped or replaced: %s" % (len(notes), "; ".join(
+                                "seg %s %s (%s)" % (n.get("segment"), n.get("problem", "")[:60], n.get("action")) for n in notes[:4]))
+                            if notes else "none", blocking=False))
 
     ch = result.chapters
     ok = bool(ch) and abs(ch[0]["start"]) < 0.01 and all(

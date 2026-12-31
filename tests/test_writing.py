@@ -220,7 +220,7 @@ class ScriptedLLM:
         segs = self.fixture.segments
         if prompt.startswith("Extract a fact sheet"):
             return [{"text": "Fact number %d about the subject, as of 2025." % i, "kind": "fact", "who": "", "source_ids": ["S%d" % (1 + i % 3)], "date": "2025"} for i in range(12)]
-        if prompt.startswith("Plan a video"):
+        if prompt.startswith("Plan a "):
             plan = []
             for sec in ("hook", "intro", "body", "lessons", "risks", "conclusion"):
                 n = sum(1 for g in segs if g.section == sec)
@@ -236,6 +236,8 @@ class ScriptedLLM:
             return {"unsupported": []}
         if prompt.startswith("You are a strict editor"):
             return {k: {"pass": True, "issues": []} for k in ("logical_flow", "usefulness", "no_filler", "predictions_distinguished")}
+        if "is too short by about" in prompt:
+            return []
         if prompt.startswith("Fix a video script"):
             self.revised = True
             return {"edits": [{"segment": self.bad_segment, "action": "replace", "narration": "Revenue grew steadily, according to the 2025 report.", "claim_kind": "fact", "source_ids": ["S1"]}]}

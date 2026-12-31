@@ -116,7 +116,8 @@ def test_ass_has_label_heading_and_escapes():
     b.add("Caption", 1, 2, "Amazon {x}\nदूसरी पंक्ति")
     doc = b.render()
     assert "PlayResX: 1920" in doc and "Noto Sans Devanagari" in doc
-    assert "\\N" in doc and "{x}" not in doc and "{\\fnNoto Sans}Amazon" in doc
+    dialogue = [l for l in doc.splitlines() if l.startswith("Dialogue") and "Caption" in l][0]
+    assert "\\N" in dialogue and "{x}" not in dialogue and "\\fnNoto Sans\\fscx90\\fscy90}Amazon" in dialogue
     assert C.LABELS["en"]["prediction"].startswith("PREDICTION") and "not a guarantee" in C.LABELS["en"]["prediction"]
 
 
@@ -124,7 +125,10 @@ def test_ass_has_label_heading_and_escapes():
 
 def test_portrait_image_goes_over_blurred_copy(tmp_path):
     src = tmp_path / "p.png"
-    Image.new("RGB", (600, 900), (250, 30, 30)).save(src)
+    img = Image.new("RGB", (600, 900), (250, 30, 30))
+    for x in range(0, 600, 40):
+        img.paste((250, 90, 30), (x, 0, x + 20, 900))  # stripes: a perfectly flat picture is rejected as blank
+    img.save(src)
     out = prepare_canvas(str(src), 640, 360, tmp_path / "c.jpg")
     im = Image.open(out)
     assert im.size == (640, 360)
@@ -135,6 +139,8 @@ def test_portrait_image_goes_over_blurred_copy(tmp_path):
 def test_wide_image_fills_frame_without_distortion(tmp_path):
     src = tmp_path / "w.png"
     img = Image.new("RGB", (1600, 900), (10, 200, 10))
+    for x in range(0, 1600, 80):
+        img.paste((10, 230, 10), (x, 0, x + 40, 900))
     img.save(src)
     im = Image.open(prepare_canvas(str(src), 640, 360, tmp_path / "c.jpg"))
     assert im.size == (640, 360) and im.getpixel((2, 2))[1] > 150 and im.getpixel((637, 357))[1] > 150

@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence
 
 from ..models import NewsItem
-from .news import publisher_key
+from .news import publisher_key  # noqa: F401 (re-exported)
 
 MIN_ITEMS = 3
 MIN_PUBLISHERS = 2
@@ -22,7 +22,7 @@ THEMES = [
      r"\bai\b|artificial intelligence|generative|chatbots?|openai|agentic|\bllms?\b|machine learning",
      ["Artificial intelligence", "Generative artificial intelligence"], []),
     ("solar-renewables", "Solar and renewable energy",
-     r"solar|renewables?|wind (?:power|farms?|energy)|green hydrogen|clean energy|energy transition",
+     r"solar(?! industries)|renewables?|wind (?:power|farms?|energy)|green hydrogen|clean energy|energy transition",
      ["Solar power", "Renewable energy"], [("EG.ELC.RNEW.ZS", "Renewable electricity output (% of total)")]),
     ("ev-batteries", "Electric vehicles and batteries",
      r"electric vehicles?|\bevs?\b|batter(?:y|ies)|lithium|charging stations?|energy storage",
@@ -168,12 +168,48 @@ def term_clusters(news: List[NewsItem]) -> List[Cluster]:
     return chosen[:15]
 
 
+def _plain(text: str) -> str:
+    text = re.sub(r"^opportunity-", "", text.strip().lower())
+    return re.sub(r"[-_]+", " ", text)
+
+
+def theme_key(text: str) -> Optional[str]:
+    """Lexicon theme that a subject/slug/label belongs to, or None. Lets 'AI data centers' and
+    'Data centre boom' count as the same theme."""
+    plain = _plain(text)
+    for key, label, pattern, wikis, indicators in THEMES:
+        if plain in (key.replace("-", " "), _plain(slugify(label))):
+            return key
+    for key, label, pattern, wikis, indicators in THEMES:
+        if re.search(pattern, plain, re.I):
+            return key
+    return None
+
+
+def _word_set(text: str) -> set:
+    return {w for w in re.findall(r"[a-z]{3,}", _plain(text)) if w not in STOP}
+
+
+def is_recent_theme(key: str, label: str, recent: Iterable[str]) -> bool:
+    """True if `recent` (slugs/subjects used lately) already covers this theme, including near-synonyms."""
+    mine = _word_set(label)
+    key = key or theme_key(label) or ""
+    for r in recent:
+        if not r:
+            continue
+        if key and not key.startswith("term-") and theme_key(r) == key:
+            return True
+        theirs = _word_set(r)
+        if mine and theirs and len(mine & theirs) / float(min(len(mine), len(theirs))) >= 0.6:
+            return True
+    return False
+
+
 def build_clusters(news: List[NewsItem], avoid: Optional[Iterable[str]] = None) -> List[Cluster]:
     """Supported clusters (>=3 items, >=2 publishers), best first, skipping recently used themes."""
-    avoid_set = {a.casefold() for a in (avoid or [])}
+    avoid_list = [a for a in (avoid or []) if a]
     def used(c: Cluster) -> bool:
-        return c.key.casefold() in avoid_set or ("opportunity-" + c.key).casefold() in avoid_set \
-            or c.label.casefold() in avoid_set
+        return is_recent_theme(c.key, c.label, avoid_list)
     lex = [c for c in lexicon_clusters(news) if c.supported and not used(c)]
     # Prefer the specific theme over an umbrella that mostly contains it (e.g. data centers vs "AI").
     def covers(narrow: Cluster, broad: Cluster) -> bool:

@@ -210,3 +210,83 @@ def test_get_llm_mock_and_missing_key(monkeypatch):
 def test_mock_llm_offline():
     m = MockLLM()
     assert m.can_ground is False and m.json("x") == {} and isinstance(m.text("x"), str)
+
+
+# ---------------------------------------------------------------- live-run lessons
+
+def finish(reason, text=""):
+    parts = [{"text": text}] if text else []
+    return Resp(200, {"candidates": [{"content": {"parts": parts}, "finishReason": reason}],
+                      "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 7, "thoughtsTokenCount": 3}})
+
+
+def test_503_falls_through_to_next_model_then_comes_back(monkeypatch):
+    llm, fake, sleeps = make(monkeypatch, {"/models": [models("m-a", "m-b")],
+                                           "m-a:generateContent": [Resp(503, {"error": {"message": "high demand"}}), Resp(503, {}), ok("a back")],
+                                           "m-b:generateContent": [ok("from b")]})
+    assert llm.text("q") == "from b"  # m-a overloaded: only one quick retry, then the next model
+    assert len([c for c in fake.calls if c["url"].endswith("m-a:generateContent")]) == 2
+    llm._cool.clear()  # cooldown over: the first model is tried first again
+    assert llm.text("again") == "a back"
+
+
+def test_all_models_overloaded_fails_api_wide_after_second_pass(monkeypatch):
+    llm, _, sleeps = make(monkeypatch, {"/models": [models("m-a", "m-b")], "generateContent": [Resp(503, {})]})
+    with pytest.raises(LLMError) as err:
+        llm.text("q")
+    assert err.value.api_wide is True and 30 in sleeps
+
+
+def test_max_tokens_retries_with_bigger_budget(monkeypatch):
+    llm, fake, _ = make(monkeypatch, {"/models": [models("m-a")],
+                                      "m-a:generateContent": [finish("MAX_TOKENS", '[{"a": 1'), ok('[{"a": 1}]')]})
+    assert llm.json("x", max_output_tokens=1000) == [{"a": 1}]
+    posts = [c for c in fake.calls if c["method"] == "POST"]
+    assert posts[1]["body"]["generationConfig"]["maxOutputTokens"] == 2000
+    assert llm.calls[0]["finish"] == "MAX_TOKENS" and llm.calls[0]["thought_tokens"] == 3
+
+
+def test_failed_json_is_saved_for_debugging_without_key(monkeypatch, tmp_path):
+    llm, _, _ = make(monkeypatch, {"/models": [models("m-a")], "m-a:generateContent": [ok("garbage " + KEY)]})
+    llm.debug_dir = tmp_path
+    with pytest.raises(LLMError):
+        llm.json("my prompt", label="outline")
+    files = list(tmp_path.glob("*.txt"))
+    assert files and all(KEY not in f.read_text() and "my prompt" in f.read_text() for f in files)
+
+
+def test_thinking_config_rejected_is_dropped(monkeypatch):
+    bad = Resp(400, {"error": {"message": "Request contains an invalid argument."}})
+    llm, fake, _ = make(monkeypatch, {"/models": [models("m-a")], "m-a:generateContent": [bad, ok("fine")]})
+    assert llm.text("q") == "fine"
+    assert "thinkingConfig" not in fake.calls[-1]["body"]["generationConfig"]
+
+
+def test_api_wide_flag():
+    assert LLMError("x").api_wide is False
+    with pytest.raises(LLMError) as e:
+        GeminiLLM(Config({}), api_key=None)
+    assert e.value.api_wide is True
+
+
+def test_api_wide_by_failure_type(monkeypatch):
+    llm, _, _ = make(monkeypatch, {"/models": [models("m-a")], "m-a:generateContent": [Resp(403, {"error": {"message": "API key not valid"}})]})
+    with pytest.raises(LLMError) as e:
+        llm.text("q")
+    assert e.value.api_wide is True
+    llm, _, _ = make(monkeypatch, {"/models": [models("m-a")], "m-a:generateContent": [Resp(400, {"error": {"message": "bad prompt"}})]})
+    with pytest.raises(LLMError) as e:
+        llm.text("q")
+    assert e.value.api_wide is False
+    llm, _, _ = make(monkeypatch, {"/models": [models("m-a", "m-b")], "generateContent": [finish("SAFETY")]})
+    with pytest.raises(LLMError) as e:
+        llm.text("q")
+    assert e.value.api_wide is False
+    llm, _, _ = make(monkeypatch, {"/models": [models("m-a")], "m-a:generateContent": [ok("nope")]})
+    with pytest.raises(LLMError) as e:
+        llm.json("q")
+    assert e.value.api_wide is False
+    llm, _, _ = make(monkeypatch, {"/models": [models("m-a")], "m-a:generateContent": [requests.ConnectionError("x")]})
+    with pytest.raises(LLMError) as e:
+        llm.text("q")
+    assert e.value.api_wide is True

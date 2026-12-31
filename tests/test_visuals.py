@@ -10,7 +10,7 @@ from PIL import Image
 from wealthdocs import visuals
 from wealthdocs.config import load
 from wealthdocs.models import Script, Segment, Topic, VisualAsset
-from wealthdocs.visuals import cards, commons, collect as gmod, media, text, thumb
+from wealthdocs.visuals import cards, cards_more, commons, collect as gmod, media, text, thumb
 
 FIX = Path(__file__).parent / "fixtures" / "visuals"
 MARGIN_X, MARGIN_Y = cards.MARGIN_X, cards.MARGIN_Y
@@ -194,7 +194,12 @@ class _FakeCommons:
     def __init__(self, *a, **k):
         self.n = 0
 
-    def for_entity(self, name, kind, wikipedia_title="", extra_query=""):
+    errors = 0
+
+    def for_query(self, query, **kw):
+        return []
+
+    def for_entity(self, name, kind, wikipedia_title="", extra_query="", **kw):
         if name != "Warren Buffett":
             return []
         out = []
@@ -283,3 +288,345 @@ def test_thumbnail_uses_person_photo(cfg, tmp_path):
     assert Image.open(out).size == (1280, 720) and out.stat().st_size < 2_000_000
     # the photo sits on the right half: skin tones present there, not on the far left
     assert thumb.pick_image(script, [VisualAsset(1, asset.path, "image", provider="commons")]) is None  # concept segment
+
+
+# =============================== wrong-person safety =====================================
+
+def _cand(title, description="", categories="", tie="search", lead=False, depicts=(), width=2000, height=1300):
+    c = commons.Candidate(title="File:" + title, page_url="https://commons.wikimedia.org/wiki/File:x", image_url="x",
+                          width=width, height=height, mime="image/jpeg", author="A", license="CC BY 4.0",
+                          license_url="", description=description, categories=categories)
+    c.tie, c.lead, c.depicts = tie, lead, set(depicts)
+    c.key = c.title
+    return c
+
+
+def test_person_tie_table():
+    name, qid = "Warren Buffett", "Q47213"
+    tie = lambda c: commons.person_tie(c, name, qid)[0]  # noqa: E731
+    assert tie(_cand("Portrait.jpg", depicts=["Q47213"])) == 4                       # structured data
+    assert tie(_cand("Lead.jpg", lead=True)) == 3                                   # article lead image
+    assert tie(_cand("Warren Buffett in 2015.jpg")) == 3                            # name in title
+    assert tie(_cand("Omaha speech.jpg", tie="category")) == 3                      # his own Commons category
+    assert tie(_cand("Speech.jpg", "Buffett speaking", "Omaha")) == 0                 # only the surname
+    assert tie(_cand("Speech.jpg", "Warren Buffett speaking", "")) == 2
+    # description names only other people; the subject appears just in a category -> rejected
+    assert tie(_cand("Summit.jpg", "Bill Gates and Melinda Gates at the summit", "Warren Buffett")) == 0
+    # structured data says it depicts someone else
+    assert tie(_cand("Summit.jpg", "Warren Buffett speaking", "", depicts=["Q5284"])) == 0
+    assert tie(_cand("Random landscape.jpg", "A lake")) == 0
+
+
+def test_other_people_and_group_titles():
+    assert commons.other_people_named("Bill Gates and Melinda Gates at Davos", "Warren Buffett") != []
+    assert commons.other_people_named("Warren Buffett at New York Stock Exchange", "Warren Buffett") == []
+    assert commons.is_group_title("File:Warren Buffett and Bill Gates.jpg")
+    assert not commons.is_group_title("File:Warren Buffett 2015.jpg")
+
+
+def test_query_relevance_and_bad_titles():
+    c = _cand("Data center server racks.jpg", "Rows of servers", "Data centers")
+    assert commons.query_relevance("data center server racks", c) >= 0.9
+    assert commons.query_relevance("solar farm", c) == 0
+    base = json.loads((FIX / "commons_pages.json").read_text())["good"]
+    for title, ok in (("File:Company logo.png", False), ("File:Map of India.png", False),
+                      ("File:Book cover.jpg", False), ("File:Silicon Valley aerial.jpg", True)):
+        cand, why = commons.evaluate(dict(base, title=title), EN_ALLOWED)
+        assert (cand is not None) == ok, (title, why)  # "silicon" must not trip the "icon" rule
+
+
+def test_malformed_extmetadata_is_skipped():
+    store = commons.Commons(EN_ALLOWED, client=commons.Client(session=_Session([])))
+    pages = [{"title": "File:A.jpg", "imageinfo": [{"extmetadata": ["not", "a", "dict"], "width": 2000, "height": 1000, "mime": "image/jpeg"}]},
+             {"title": "File:B.jpg", "imageinfo": "garbage"},
+             {"title": "File:C.jpg", "imageinfo": [{"extmetadata": {"LicenseShortName": 7}, "width": "wide"}]},
+             {"missing": True, "title": "File:D.jpg"}]
+    assert store._from_pages(pages) == []
+
+
+# ================================ media safety ==========================================
+
+def test_quality_filter(tmp_path):
+    text_page = Image.new("RGB", (1600, 900), "white")
+    from PIL import ImageDraw
+    d = ImageDraw.Draw(text_page)
+    for y in range(80, 860, 40):
+        d.text((100, y), "lorem ipsum dolor sit amet " * 6, fill="black")
+    assert media.quality_problem(text_page)
+    assert media.quality_problem(Image.new("RGB", (800, 450), (120, 120, 120)))  # flat
+    photo = Image.open(FIX / "portrait.jpg")
+    assert media.quality_problem(photo) == ""
+
+
+def test_media_rejects_bad_files(tmp_path):
+    html = tmp_path / "a.jpg"
+    html.write_text("<html><body>429 Too Many Requests</body></html>")
+    assert media.sniff_image(html) == ""
+    good = (FIX / "portrait.jpg").read_bytes()
+    trunc = tmp_path / "t.jpg"
+    trunc.write_bytes(good[: len(good) // 2])
+    with pytest.raises(Exception):
+        media.open_rgb(trunc)
+    cmyk = tmp_path / "c.jpg"
+    Image.open(FIX / "portrait.jpg").convert("CMYK").save(cmyk, "JPEG")
+    assert media.open_rgb(cmyk).mode == "RGB"
+    gif = tmp_path / "a.gif"
+    frames = [Image.new("RGB", (64, 64), c) for c in ("red", "blue")]
+    frames[0].save(gif, save_all=True, append_images=frames[1:])
+    assert media.open_rgb(gif).size == (64, 64)
+    bomb = tmp_path / "bomb.png"
+    Image.new("1", (9000, 9000)).save(bomb)
+    with pytest.raises(Exception):
+        media.open_rgb(bomb)
+
+
+# ============================ network failure drills =====================================
+
+class _Resp:
+    def __init__(self, status=200, payload=None, headers=None):
+        self.status_code, self._p, self.headers = status, payload or {}, headers or {}
+
+    def json(self):
+        return self._p
+
+    def iter_content(self, n):
+        yield b"x"
+
+
+class _Session:
+    def __init__(self, script):
+        self.headers, self.script, self.calls = {}, list(script), 0
+
+    def get(self, url, **kw):
+        self.calls += 1
+        item = self.script.pop(0) if self.script else _Resp(200, {})
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+@pytest.fixture()
+def no_sleep(monkeypatch):
+    monkeypatch.setattr(commons.time, "sleep", lambda s: None)
+
+
+def test_client_backs_off_on_429_then_succeeds(no_sleep):
+    sess = _Session([_Resp(429, headers={"Retry-After": "1"}), _Resp(503), _Resp(200, {"ok": 1})])
+    cl = commons.Client(session=sess, delay=0)
+    assert cl.api("https://x/api", {}) == {"ok": 1}
+    assert sess.calls == 3
+
+
+@pytest.mark.parametrize("script", [
+    [_Resp(500)] * 10,
+    [_Resp(429)] * 10,
+    [__import__("requests").Timeout("slow")] * 10,
+    [__import__("requests").ConnectionError("down")] * 10,
+])
+def test_client_gives_up_cleanly(no_sleep, script):
+    cl = commons.Client(session=_Session(script), delay=0, retries=2)
+    with pytest.raises(RuntimeError) as err:
+        cl.api("https://x/api?key=SECRET", {"key": "SECRET"})
+    assert "SECRET" not in str(err.value)
+
+
+def test_client_deadline(no_sleep):
+    cl = commons.Client(session=_Session([_Resp(200, {})]), delay=0, deadline=0.0)
+    with pytest.raises(commons.BudgetExceeded):
+        cl.api("https://x", {})
+
+
+def _online_cfg(monkeypatch, **visuals_overrides):
+    for k in ("PEXELS_API_KEY", "PIXABAY_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    cfg = load(mock=False)
+    cfg.data.setdefault("visuals", {}).update(visuals_overrides)
+    return cfg
+
+
+def _assert_valid_everywhere(script, assets, cfg):
+    for seg in script.segments:
+        mine = [a for a in assets if a.segment == seg.index]
+        assert len(mine) >= gmod.slots_needed(cfg, script, seg), seg.index
+        for a in mine:
+            assert gmod.asset_ok(a), a.path
+
+
+class _BrokenCommons(_FakeCommons):
+    def for_entity(self, *a, **k):
+        raise RuntimeError("Commons exploded")
+
+    def for_query(self, *a, **k):
+        raise RuntimeError("Commons exploded")
+
+
+class _HtmlCommons(_FakeCommons):
+    def download(self, cand, dest):
+        Path(dest).write_text("<html>Too Many Requests</html>")
+        return dest
+
+
+class _TruncatedCommons(_FakeCommons):
+    def download(self, cand, dest):
+        data = (FIX / "portrait.jpg").read_bytes()
+        Path(dest).write_bytes(data[: len(data) // 3])
+        return dest
+
+
+class _EmptyCommons(_FakeCommons):
+    def for_entity(self, *a, **k):
+        return []
+
+
+def _person_script(n=6):
+    script = _script(n_words=(40,) * n)
+    for seg in script.segments:
+        seg.visual_kind, seg.entities, seg.card = "person", ["Warren Buffett"], None
+    return script
+
+
+@pytest.mark.parametrize("fake", [_BrokenCommons, _HtmlCommons, _TruncatedCommons, _EmptyCommons])
+def test_gather_survives_failures(tmp_path, monkeypatch, fake):
+    monkeypatch.setattr(gmod, "Commons", fake)
+    cfg = _online_cfg(monkeypatch)
+    script = _person_script()
+    assets = visuals.gather(cfg, script, tmp_path)
+    _assert_valid_everywhere(script, assets, cfg)
+    if fake is not _EmptyCommons:
+        assert all(a.provider == "generated" for a in assets)
+
+
+def test_corrupt_cache_file_is_replaced(tmp_path, monkeypatch):
+    monkeypatch.setattr(gmod, "Commons", _FakeCommons)
+    cfg = _online_cfg(monkeypatch)
+    script = _person_script(1)
+    cache = tmp_path / "visuals" / "cache"
+    cache.mkdir(parents=True)
+    import hashlib
+    for i in range(2):
+        key = f"commons:File:Warren Buffett {i}.jpg"
+        (cache / (hashlib.sha1(key.encode()).hexdigest()[:16] + ".jpg")).write_bytes(b"garbage")
+    assets = visuals.gather(cfg, script, tmp_path)
+    assert any(a.provider == "commons" for a in assets)
+    _assert_valid_everywhere(script, assets, cfg)
+
+
+def test_time_budget_gives_cards_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(gmod, "Commons", _FakeCommons)
+    cfg = _online_cfg(monkeypatch, time_budget_seconds=0)
+    script = _person_script()
+    assets = visuals.gather(cfg, script, tmp_path)
+    assert all(a.provider == "generated" for a in assets)
+    _assert_valid_everywhere(script, assets, cfg)
+
+
+def test_stock_errors_and_quota_do_not_break(tmp_path, monkeypatch):
+    from wealthdocs.visuals import stock
+    monkeypatch.setattr(gmod, "Commons", _EmptyCommons)
+    cfg = _online_cfg(monkeypatch)
+    monkeypatch.setenv("PEXELS_API_KEY", "k1")
+    monkeypatch.setenv("PIXABAY_API_KEY", "k2")
+    calls = []
+
+    def boom(self, *a, **k):
+        calls.append(self.name)
+        raise RuntimeError("HTTP 429 from https://api")
+    monkeypatch.setattr(stock.Pexels, "videos", boom)
+    monkeypatch.setattr(stock.Pixabay, "videos", boom)
+    script = _script(n_words=(40,) * 6)
+    for seg in script.segments:
+        seg.visual_kind, seg.visual_query, seg.entities = "industry", "solar farm", []
+    assets = visuals.gather(cfg, script, tmp_path)
+    _assert_valid_everywhere(script, assets, cfg)
+    assert calls.count("pexels") == 1 and calls.count("pixabay") == 1  # quota -> disabled after the first error
+    assert all(a.provider == "generated" for a in assets)
+
+
+def test_gather_never_raises_even_if_cards_fail(tmp_path, monkeypatch, cfg):
+    def explode(*a, **k):
+        raise RuntimeError("font missing")
+    monkeypatch.setattr(cards, "text_card", explode)
+    monkeypatch.setattr(cards_more, "icon_text_card", explode)
+    monkeypatch.setattr(cards, "title_card", explode)
+    script = _script()
+    assets = visuals.gather(cfg, script, tmp_path)
+    _assert_valid_everywhere(script, assets, cfg)
+
+
+def test_thumbnail_never_raises(cfg, tmp_path, monkeypatch):
+    script = _script()
+    broken = VisualAsset(0, str(tmp_path / "missing.jpg"), "image", provider="commons")
+    out = visuals.thumbnail(cfg, script, [broken], tmp_path / "t.jpg")
+    assert Image.open(out).size == (1280, 720)
+
+
+# ================================== new cards ===========================================
+
+NEW_CARDS = {
+    "lesson": {"type": "lesson", "number": 2, "title": "Let gains compound", "text": "Reinvested profit grows on itself"},
+    "risk": {"type": "risk", "title": "Survivorship bias hides failures", "text": "We only hear from winners"},
+    "comparison": {"type": "comparison", "title": "Then and now", "left": {"label": "1991", "value": "Rs 1,000 crore", "note": "Revenue"},
+                   "right": {"label": "2024", "value": "Rs 9 lakh crore", "note": "Revenue"}},
+    "chart_bar": {"type": "chart", "kind": "bar", "title": "Revenue", "unit": "$B",
+                  "items": [{"label": "2019", "value": 12.5}, {"label": "2020", "value": 14.1}, {"label": "2021", "value": 19.8}]},
+    "chart_line": {"type": "chart", "kind": "line", "title": "Users", "unit": "M",
+                   "items": [{"label": "2019", "value": "10"}, {"label": "2020", "value": "40"}, {"label": "2021", "value": "90"},
+                             {"label": "2022", "value": "150"}]},
+}
+
+
+@pytest.mark.parametrize("lang", ["en", "hi"])
+@pytest.mark.parametrize("name", list(NEW_CARDS))
+def test_new_card_shapes_render(cfg, tmp_path, lang, name):
+    seg = Segment(0, "body", "Some words here.", "Heading", "fact", card=NEW_CARDS[name])
+    out = cards.data_card(cfg, seg, lang, tmp_path / "c.png")
+    assert out is not None, name
+    assert Image.open(out).size == (1920, 1080)
+    x0, y0, x1, y1 = _white_bbox(out)
+    assert x0 >= MARGIN_X - 10 and x1 <= 1920 - MARGIN_X + 10 and y0 >= MARGIN_Y - 10 and y1 <= 1080 - MARGIN_Y + 10
+
+
+@pytest.mark.parametrize("card", [
+    {"type": "chart", "items": [{"label": "a", "value": 1}]},
+    {"type": "chart", "items": "nope"},
+    {"type": "comparison", "left": {}, "right": 5},
+    {"type": "lesson"},
+    {"type": "unknown", "items": [1]},
+])
+def test_malformed_cards_fall_back(cfg, tmp_path, card):
+    seg = Segment(0, "body", "Some words here.", "Heading", "fact", card=card)
+    assert cards.data_card(cfg, seg, "en", tmp_path / "c.png") is None
+    assert cards.segment_card(cfg, seg, "en", tmp_path / "d.png").exists()
+
+
+@pytest.mark.parametrize("lang", ["en", "hi"])
+def test_icon_and_auto_cards(cfg, tmp_path, lang):
+    for kind in ("person", "company", "place", "industry", "event", "concept", "stat"):
+        out = cards_more.icon_text_card(cfg, "Heading text for the card", kind, lang, tmp_path / f"{kind}.png")
+        assert Image.open(out).size == (1920, 1080)
+    lesson = Segment(0, "lessons", "Words. " * 5, "Lesson: Start Small", "lesson")
+    risk = Segment(1, "risks", "Words. " * 5, "Survivorship Bias", "fact")
+    fact = Segment(2, "body", "In 1998 the firm raised $2.5 million.", "First funding", "fact")
+    plain = Segment(3, "body", "Nothing numeric happened here.", "Plain", "fact")
+    for i, seg in enumerate((lesson, risk, fact)):
+        assert cards_more.auto_card(cfg, seg, lang, tmp_path / f"a{i}.png", 2) is not None
+    assert cards_more.auto_card(cfg, plain, lang, tmp_path / "p.png") is None
+
+
+def test_extract_fact():
+    f = cards_more.extract_fact
+    assert f("The firm raised $2.5 million in 1998.") == ("number", "$2.5 million")
+    assert f("It grew 45% a year") == ("number", "45%")
+    assert f("In 1998 they began") == ("year", "1998")
+    assert f("साल 2005 में ₹५०० करोड़ का सौदा") == ("number", "₹५०० करोड़")
+    assert f("Nothing here") is None
+
+
+def test_pacing_uses_designed_cards_before_key_lines(cfg, tmp_path):
+    seg = Segment(0, "lessons", ("Sentence number one is here. " * 9).strip(), "Lesson: Start Small", "lesson",
+                  visual_kind="concept")
+    script = Script(Topic("documentary", "en", "d", "X", "X"), "en", "T", "D", segments=[seg])
+    assets = visuals.gather(cfg, script, tmp_path)
+    kinds = [Path(a.path).name for a in assets]
+    assert "card_auto" in kinds[0] and "card_icon" not in kinds[0]
+    assert sum("card_line" in k for k in kinds) < len(kinds)
