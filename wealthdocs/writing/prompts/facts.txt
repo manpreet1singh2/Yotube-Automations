@@ -1,0 +1,11 @@
+Extract a fact sheet from the SOURCES below for a video about: {{SUBJECT}} ({{KIND}}).
+Use only what the text says. Skip anything vague. Each item:
+- "text": one self-contained statement in English, with the date it applies to when the source gives one.
+- "kind": "fact", "opinion" (someone's view; put the person or organisation in "who"), "prediction" (about the future), or "possibility" (could/may happen).
+- "who": speaker for opinions and predictions, else "".
+- "source_ids": the source ids it comes from, e.g. ["S2"].
+- "date": year or date the statement refers to, "" if unknown.
+Return a JSON array of up to {{MAX_FACTS}} items, most useful for the story first.
+
+SOURCES:
+{{SOURCES}}

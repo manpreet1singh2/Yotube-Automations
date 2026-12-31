@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+work/
+.env
+.env.*
+!.env.example
+*.mp4
+*.wav
+.cache/
+models/
+.pytest_cache/
+client_secret*.json
+token*.json

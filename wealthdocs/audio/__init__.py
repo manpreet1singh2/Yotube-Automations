@@ -1,0 +1,141 @@
+"""Voice: one WAV (mono, 48 kHz) per Segment, one engine for the whole video, cached on disk.
+
+Public API: `synthesize(cfg, script, workdir) -> list[AudioClip]`.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import logging
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+
+from ..models import AudioClip, Script
+from . import wav as W
+from .engines import (ClipData, EngineError, GeminiEngine, MockEngine, PiperEngine)
+from .text import normalize, split_sentences  # noqa: F401  (re-exported for tests and callers)
+
+log = logging.getLogger("wealthdocs.audio")
+CACHE_VERSION = "v2"
+
+__all__ = ["synthesize", "cache_key", "EngineError"]
+
+
+def _voice_id(cfg, engine: str, language: str) -> str:
+    if engine == "piper":
+        return "%s@%s" % (cfg.get("voice.piper_voice.%s" % language, ""),
+                          cfg.get("voice.piper_length_scale.%s" % language, 1.0))
+    if engine == "gemini":
+        return str(cfg.get("voice.gemini_voice.%s" % language, "Charon"))
+    return engine
+
+
+def cache_key(cfg, engine: str, language: str, text: str) -> str:
+    raw = "|".join([CACHE_VERSION, engine, _voice_id(cfg, engine, language), language, text])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+
+def _cache_dir(cfg, engine: str) -> Path:
+    return Path(cfg.root) / ".cache" / "tts" / engine
+
+
+def _load_cached(cfg, engine: str, key: str) -> Optional[ClipData]:
+    d = _cache_dir(cfg, engine)
+    wav_p, js_p = d / (key + ".wav"), d / (key + ".json")
+    if not (wav_p.exists() and js_p.exists()):
+        return None
+    try:
+        x, sr = W.read_wav(wav_p)
+        sentences = json.loads(js_p.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001  (corrupt entry: regenerate)
+        return None
+    return ClipData(x, sentences) if sr == W.SR else None
+
+
+def _store(cfg, engine: str, key: str, clip: ClipData) -> None:
+    d = _cache_dir(cfg, engine)
+    d.mkdir(parents=True, exist_ok=True)
+    W.write_wav(d / (key + ".wav"), clip.samples)
+    (d / (key + ".json")).write_text(json.dumps(clip.sentences, ensure_ascii=False), encoding="utf-8")
+
+
+def _blocked_marker(cfg, engine: str) -> Path:
+    return Path(cfg.root) / ".cache" / "tts" / ("%s_blocked_%s" % (engine, dt.date.today().isoformat()))
+
+
+def _finish(clip: ClipData) -> ClipData:
+    """Level-normalise (speech RMS -20 dBFS, peak < 0.95). Video render applies final -16 LUFS."""
+    return ClipData(W.normalise_level(clip.samples), clip.sentences)
+
+
+def _run_engine(cfg, name: str, script: Script) -> List[Tuple[ClipData, str]]:
+    lang = script.language
+    texts = [s.narration for s in script.segments]
+    keys = [cache_key(cfg, name, lang, t) for t in texts]
+    use_cache = name != "mock"
+    clips: Dict[int, ClipData] = {}
+    if use_cache:
+        for i, k in enumerate(keys):
+            c = _load_cached(cfg, name, k)
+            if c is not None:
+                clips[i] = c
+    missing = [i for i in range(len(texts)) if i not in clips]
+    if missing:
+        if name == "gemini" and _blocked_marker(cfg, "gemini").exists():
+            raise EngineError("Gemini TTS quota already exhausted today")
+        if name == "gemini":
+            engine: Any = GeminiEngine(cfg, lang)
+        elif name == "piper":
+            engine = PiperEngine(cfg, lang, allow_download=not cfg.mock)
+        else:
+            engine = MockEngine(cfg, lang)
+        miss_texts = [texts[i] for i in missing]
+        try:
+            for group in engine.groups(miss_texts):
+                made = engine.synthesize([miss_texts[g] for g in group], lang)
+                for g, clip in zip(group, made):
+                    i = missing[g]
+                    clip = _finish(clip)
+                    clips[i] = clip
+                    if use_cache:
+                        _store(cfg, name, keys[i], clip)
+        except EngineError as exc:
+            if name == "gemini" and "quota" in str(exc).lower():
+                try:
+                    _blocked_marker(cfg, name).parent.mkdir(parents=True, exist_ok=True)
+                    _blocked_marker(cfg, name).write_text("quota", encoding="utf-8")
+                except OSError:
+                    pass
+            raise
+        log.info("%s: synthesised %d of %d segments (rest from cache)", name, len(missing), len(texts))
+    return [(clips[i], name) for i in range(len(texts))]
+
+
+def synthesize(cfg, script: Script, workdir) -> List[AudioClip]:
+    workdir = Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    if cfg.mock:
+        order = ["piper"] if PiperEngine.available_offline(cfg, script.language) else ["mock"]
+    else:
+        order = list(cfg.get("voice.engine_order", ["piper"])) or ["piper"]
+    errors: List[str] = []
+    result: Optional[List[Tuple[ClipData, str]]] = None
+    for name in order:
+        try:
+            result = _run_engine(cfg, name, script)
+            break
+        except EngineError as exc:
+            log.warning("Voice engine %s failed: %s", name, exc)
+            errors.append("%s: %s" % (name, exc))
+    if result is None:
+        raise EngineError("No voice engine worked. " + " | ".join(errors))
+    clips: List[AudioClip] = []
+    for seg, (clip, name) in zip(script.segments, result):
+        path = workdir / ("seg_%03d.wav" % seg.index)
+        W.write_wav(path, clip.samples)
+        clips.append(AudioClip(segment=seg.index, path=str(path), duration=round(clip.duration, 3),
+                               engine=name, sentences=list(clip.sentences)))
+    return clips

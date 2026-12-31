@@ -1,0 +1,229 @@
+# Curated, well-documented wealthy people. wikipedia = exact English Wikipedia title, wikidata = QID.
+# Titles and QIDs resolved via the Wikipedia API (pageprops.wikibase_item) and confirmed human (P31=Q5) in Wikidata on 2026-12-31.
+# region: india | global
+people:
+  - {name: "Warren Buffett", wikipedia: "Warren Buffett", wikidata: Q47213, region: global}
+  - {name: "Elon Musk", wikipedia: "Elon Musk", wikidata: Q317521, region: global}
+  - {name: "Jeff Bezos", wikipedia: "Jeff Bezos", wikidata: Q312556, region: global}
+  - {name: "Bill Gates", wikipedia: "Bill Gates", wikidata: Q5284, region: global}
+  - {name: "Steve Jobs", wikipedia: "Steve Jobs", wikidata: Q19837, region: global}
+  - {name: "Mark Zuckerberg", wikipedia: "Mark Zuckerberg", wikidata: Q36215, region: global}
+  - {name: "Larry Ellison", wikipedia: "Larry Ellison", wikidata: Q92759, region: global}
+  - {name: "Larry Page", wikipedia: "Larry Page", wikidata: Q4934, region: global}
+  - {name: "Sergey Brin", wikipedia: "Sergey Brin", wikidata: Q92764, region: global}
+  - {name: "Jensen Huang", wikipedia: "Jensen Huang", wikidata: Q305177, region: global}
+  - {name: "Michael Dell", wikipedia: "Michael Dell", wikidata: Q218630, region: global}
+  - {name: "Charlie Munger", wikipedia: "Charlie Munger", wikidata: Q918630, region: global}
+  - {name: "Peter Thiel", wikipedia: "Peter Thiel", wikidata: Q705525, region: global}
+  - {name: "Sam Altman", wikipedia: "Sam Altman", wikidata: Q7407093, region: global}
+  - {name: "Paul Allen", wikipedia: "Paul Allen", wikidata: Q162005, region: global}
+  - {name: "Steve Ballmer", wikipedia: "Steve Ballmer", wikidata: Q181162, region: global}
+  - {name: "Michael Bloomberg", wikipedia: "Michael Bloomberg", wikidata: Q607, region: global}
+  - {name: "George Soros", wikipedia: "George Soros", wikidata: Q12908, region: global}
+  - {name: "Ray Dalio", wikipedia: "Ray Dalio", wikidata: Q7297378, region: global}
+  - {name: "Jim Simons", wikipedia: "Jim Simons", wikidata: Q560847, region: global}
+  - {name: "Carl Icahn", wikipedia: "Carl Icahn", wikidata: Q981479, region: global}
+  - {name: "Ken Griffin", wikipedia: "Ken Griffin", wikidata: Q3195170, region: global}
+  - {name: "Stephen Schwarzman", wikipedia: "Stephen A. Schwarzman", wikidata: Q552465, region: global}
+  - {name: "Howard Schultz", wikipedia: "Howard Schultz", wikidata: Q472330, region: global}
+  - {name: "Phil Knight", wikipedia: "Phil Knight", wikidata: Q557305, region: global}
+  - {name: "Sam Walton", wikipedia: "Sam Walton", wikidata: Q497827, region: global}
+  - {name: "Ray Kroc", wikipedia: "Ray Kroc", wikidata: Q319648, region: global}
+  - {name: "Walt Disney", wikipedia: "Walt Disney", wikidata: Q8704, region: global}
+  - {name: "Henry Ford", wikipedia: "Henry Ford", wikidata: Q8768, region: global}
+  - {name: "John D. Rockefeller", wikipedia: "John D. Rockefeller", wikidata: Q160278, region: global}
+  - {name: "Andrew Carnegie", wikipedia: "Andrew Carnegie", wikidata: Q484265, region: global}
+  - {name: "J. P. Morgan", wikipedia: "J. P. Morgan", wikidata: Q54168, region: global}
+  - {name: "Cornelius Vanderbilt", wikipedia: "Cornelius Vanderbilt", wikidata: Q313721, region: global}
+  - {name: "Howard Hughes", wikipedia: "Howard Hughes", wikidata: Q189081, region: global}
+  - {name: "Oprah Winfrey", wikipedia: "Oprah Winfrey", wikidata: Q55800, region: global}
+  - {name: "Jack Ma", wikipedia: "Jack Ma", wikidata: Q1137062, region: global}
+  - {name: "Pony Ma", wikipedia: "Pony Ma", wikidata: Q1739008, region: global}
+  - {name: "Masayoshi Son", wikipedia: "Masayoshi Son", wikidata: Q717038, region: global}
+  - {name: "Li Ka-shing", wikipedia: "Li Ka-shing", wikidata: Q20151, region: global}
+  - {name: "Zhang Yiming", wikipedia: "Zhang Yiming", wikidata: Q63306804, region: global}
+  - {name: "Lei Jun", wikipedia: "Lei Jun", wikidata: Q9000717, region: global}
+  - {name: "Colin Huang", wikipedia: "Colin Huang", wikidata: Q55846513, region: global}
+  - {name: "Bernard Arnault", wikipedia: "Bernard Arnault", wikidata: Q32055, region: global}
+  - {name: "Amancio Ortega", wikipedia: "Amancio Ortega", wikidata: Q29279, region: global}
+  - {name: "Ingvar Kamprad", wikipedia: "Ingvar Kamprad", wikidata: Q216932, region: global}
+  - {name: "Carlos Slim", wikipedia: "Carlos Slim", wikidata: Q170419, region: global}
+  - {name: "Aliko Dangote", wikipedia: "Aliko Dangote", wikidata: Q1394965, region: global}
+  - {name: "Mo Ibrahim", wikipedia: "Mo Ibrahim", wikidata: Q1374752, region: global}
+  - {name: "Richard Branson", wikipedia: "Richard Branson", wikidata: Q194419, region: global}
+  - {name: "James Dyson", wikipedia: "James Dyson", wikidata: Q1346101, region: global}
+  - {name: "Alan Sugar", wikipedia: "Alan Sugar", wikidata: Q336520, region: global}
+  - {name: "Daniel Ek", wikipedia: "Daniel Ek", wikidata: Q901670, region: global}
+  - {name: "Mukesh Ambani", wikipedia: "Mukesh Ambani", wikidata: Q298547, region: india}
+  - {name: "Dhirubhai Ambani", wikipedia: "Dhirubhai Ambani", wikidata: Q468364, region: india}
+  - {name: "Anil Ambani", wikipedia: "Anil Ambani", wikidata: Q381748, region: india}
+  - {name: "Gautam Adani", wikipedia: "Gautam Adani", wikidata: Q5527865, region: india}
+  - {name: "Ratan Tata", wikipedia: "Ratan Tata", wikidata: Q333460, region: india}
+  - {name: "J. R. D. Tata", wikipedia: "JRD Tata", wikidata: Q468334, region: india}
+  - {name: "Jamsetji Tata", wikipedia: "Jamsetji Tata", wikidata: Q320109, region: india}
+  - {name: "Ghanshyam Das Birla", wikipedia: "G. D. Birla", wikidata: Q3630453, region: india}
+  - {name: "Kumar Mangalam Birla", wikipedia: "Kumar Mangalam Birla", wikidata: Q391072, region: india}
+  - {name: "Azim Premji", wikipedia: "Azim Premji", wikidata: Q380152, region: india}
+  - {name: "N. R. Narayana Murthy", wikipedia: "N. R. Narayana Murthy", wikidata: Q1398708, region: india}
+  - {name: "Shiv Nadar", wikipedia: "Shiv Nadar", wikidata: Q3522726, region: india}
+  - {name: "Lakshmi Mittal", wikipedia: "Lakshmi Mittal", wikidata: Q191311, region: india}
+  - {name: "Cyrus Poonawalla", wikipedia: "Cyrus S. Poonawalla", wikidata: Q5201141, region: india}
+  - {name: "Dilip Shanghvi", wikipedia: "Dilip Shanghvi", wikidata: Q1225503, region: india}
+  - {name: "Radhakishan Damani", wikipedia: "Radhakishan Damani", wikidata: Q29467749, region: india}
+  - {name: "Rakesh Jhunjhunwala", wikipedia: "Rakesh Jhunjhunwala", wikidata: Q7286604, region: india}
+  - {name: "Uday Kotak", wikipedia: "Uday Kotak", wikidata: Q7876966, region: india}
+  - {name: "Sunil Bharti Mittal", wikipedia: "Sunil Mittal", wikidata: Q1301476, region: india}
+  - {name: "Anand Mahindra", wikipedia: "Anand Mahindra", wikidata: Q2121029, region: india}
+  - {name: "Savitri Jindal", wikipedia: "Savitri Jindal", wikidata: Q541662, region: india}
+  - {name: "Sajjan Jindal", wikipedia: "Sajjan Jindal", wikidata: Q7402688, region: india}
+  - {name: "Kiran Mazumdar-Shaw", wikipedia: "Kiran Mazumdar-Shaw", wikidata: Q467215, region: india}
+  - {name: "Falguni Nayar", wikipedia: "Falguni Nayar", wikidata: Q107476226, region: india}
+  - {name: "Vijay Shekhar Sharma", wikipedia: "Vijay Shekhar Sharma", wikidata: Q23761601, region: india}
+  - {name: "Bhavish Aggarwal", wikipedia: "Bhavish Aggarwal", wikidata: Q22575791, region: india}
+  - {name: "Nikhil Kamath", wikipedia: "Nikhil Kamath", wikidata: Q98115159, region: india}
+  - {name: "Nithin Kamath", wikipedia: "Nithin Kamath", wikidata: Q70276727, region: india}
+  - {name: "Binny Bansal", wikipedia: "Binny Bansal", wikidata: Q17486463, region: india}
+  - {name: "Sachin Bansal", wikipedia: "Sachin Bansal", wikidata: Q16215695, region: india}
+  - {name: "Kunal Shah", wikipedia: "Kunal Shah", wikidata: Q129947863, region: india}
+  - {name: "Ritesh Agarwal", wikipedia: "Ritesh Agarwal", wikidata: Q61070629, region: india}
+  - {name: "Byju Raveendran", wikipedia: "Byju Raveendran", wikidata: Q59387146, region: india}
+  - {name: "Nandan Nilekani", wikipedia: "Nandan Nilekani", wikidata: Q1391255, region: india}
+  - {name: "Subhash Chandra", wikipedia: "Subhash Chandra", wikidata: Q3630136, region: india}
+  - {name: "Harsh Goenka", wikipedia: "Harsh Goenka", wikidata: Q16189274, region: india}
+  - {name: "Adar Poonawalla", wikipedia: "Adar Poonawalla", wikidata: Q21064132, region: india}
+  - {name: "Sundar Pichai", wikipedia: "Sundar Pichai", wikidata: Q3503829, region: india}
+  - {name: "Satya Nadella", wikipedia: "Satya Nadella", wikidata: Q7426870, region: india}
+  - {name: "Walter Annenberg", wikipedia: "Walter Annenberg", wikidata: Q1750541, region: global}
+  - {name: "Michael Jordan", wikipedia: "Michael Jordan", wikidata: Q41421, region: global}
+  - {name: "Jay-Z", wikipedia: "Jay-Z", wikidata: Q62766, region: global}
+  - {name: "Kylie Jenner", wikipedia: "Kylie Jenner", wikidata: Q1770624, region: global}
+  - {name: "Sara Blakely", wikipedia: "Sara Blakely", wikidata: Q782637, region: global}
+  - {name: "Estée Lauder (businesswoman)", wikipedia: "Estée Lauder (businesswoman)", wikidata: Q285493, region: global}
+  - {name: "Madam C. J. Walker", wikipedia: "Madam C. J. Walker", wikidata: Q447716, region: global}
+  - {name: "Coco Chanel", wikipedia: "Coco Chanel", wikidata: Q45661, region: global}
+  - {name: "Ralph Lauren", wikipedia: "Ralph Lauren", wikidata: Q296647, region: global}
+  - {name: "Leonard Lauder", wikipedia: "Leonard Lauder", wikidata: Q6525484, region: global}
+  - {name: "Tony Hsieh", wikipedia: "Tony Hsieh", wikidata: Q3458948, region: global}
+  - {name: "Reed Hastings", wikipedia: "Reed Hastings", wikidata: Q7306657, region: global}
+  - {name: "Brian Chesky", wikipedia: "Brian Chesky", wikidata: Q4963341, region: global}
+  - {name: "Travis Kalanick", wikipedia: "Travis Kalanick", wikidata: Q7836291, region: global}
+  - {name: "Jack Dorsey", wikipedia: "Jack Dorsey", wikidata: Q335552, region: global}
+  - {name: "Evan Spiegel", wikipedia: "Evan Spiegel", wikidata: Q15439301, region: global}
+  - {name: "Palmer Luckey", wikipedia: "Palmer Luckey", wikidata: Q16269109, region: global}
+  - {name: "Marc Andreessen", wikipedia: "Marc Andreessen", wikidata: Q62882, region: global}
+  - {name: "Reid Hoffman", wikipedia: "Reid Hoffman", wikidata: Q211098, region: global}
+  - {name: "Larry Fink", wikipedia: "Larry Fink", wikidata: Q3218882, region: global}
+  - {name: "Jamie Dimon", wikipedia: "Jamie Dimon", wikidata: Q922169, region: global}
+  - {name: "Peter Lynch", wikipedia: "Peter Lynch", wikidata: Q1156395, region: global}
+  - {name: "John Bogle", wikipedia: "John C. Bogle", wikidata: Q504824, region: global}
+  - {name: "Benjamin Graham", wikipedia: "Benjamin Graham", wikidata: Q290560, region: global}
+  - {name: "Bill Ackman", wikipedia: "Bill Ackman", wikidata: Q1586871, region: global}
+  - {name: "Paul Tudor Jones", wikipedia: "Paul Tudor Jones", wikidata: Q7154092, region: global}
+  - {name: "Stanley Druckenmiller", wikipedia: "Stanley Druckenmiller", wikidata: Q7599568, region: global}
+  - {name: "Michael Saylor", wikipedia: "Michael J. Saylor", wikidata: Q6831501, region: global}
+  - {name: "Changpeng Zhao", wikipedia: "Changpeng Zhao", wikidata: Q52714313, region: global}
+  - {name: "Vitalik Buterin", wikipedia: "Vitalik Buterin", wikidata: Q16197959, region: global}
+  - {name: "Dietmar Hopp", wikipedia: "Dietmar Hopp", wikidata: Q62543, region: global}
+  - {name: "Dieter Schwarz", wikipedia: "Dieter Schwarz", wikidata: Q78308, region: global}
+  - {name: "Mikhail Fridman", wikipedia: "Mikhail Fridman", wikidata: Q732142, region: global}
+  - {name: "Rupert Murdoch", wikipedia: "Rupert Murdoch", wikidata: Q53944, region: global}
+  - {name: "Ted Turner", wikipedia: "Ted Turner", wikidata: Q193368, region: global}
+  - {name: "Mark Cuban", wikipedia: "Mark Cuban", wikidata: Q318503, region: global}
+  - {name: "Gina Rinehart", wikipedia: "Gina Rinehart", wikidata: Q242982, region: global}
+  - {name: "Alisher Usmanov", wikipedia: "Alisher Usmanov", wikidata: Q503147, region: global}
+  - {name: "Akio Morita", wikipedia: "Akio Morita", wikidata: Q310845, region: global}
+  - {name: "Soichiro Honda", wikipedia: "Soichiro Honda", wikidata: Q313304, region: global}
+  - {name: "Konosuke Matsushita", wikipedia: "Kōnosuke Matsushita", wikidata: Q252785, region: global}
+  - {name: "Tadashi Yanai", wikipedia: "Tadashi Yanai", wikidata: Q3276951, region: global}
+  - {name: "Morris Chang", wikipedia: "Morris Chang", wikidata: Q4745214, region: global}
+  - {name: "Lisa Su", wikipedia: "Lisa Su", wikidata: Q18207172, region: global}
+  - {name: "Robert Noyce", wikipedia: "Robert Noyce", wikidata: Q241735, region: global}
+  - {name: "Jeff Skoll", wikipedia: "Jeffrey Skoll", wikidata: Q710924, region: global}
+  - {name: "Nathan Blecharczyk", wikipedia: "Nathan Blecharczyk", wikidata: Q19538950, region: global}
+  - {name: "Jan Koum", wikipedia: "Jan Koum", wikidata: Q15737800, region: global}
+  - {name: "Brian Acton", wikipedia: "Brian Acton", wikidata: Q15778935, region: global}
+  - {name: "Sheryl Sandberg", wikipedia: "Sheryl Sandberg", wikidata: Q234653, region: global}
+  - {name: "Susan Wojcicki", wikipedia: "Susan Wojcicki", wikidata: Q55183, region: global}
+  - {name: "Whitney Wolfe Herd", wikipedia: "Whitney Wolfe Herd", wikidata: Q19967707, region: global}
+  - {name: "Jack Welch", wikipedia: "Jack Welch", wikidata: Q355314, region: global}
+  - {name: "Lee Kun-hee", wikipedia: "Lee Kun-hee", wikidata: Q494412, region: global}
+  - {name: "Ren Zhengfei", wikipedia: "Ren Zhengfei", wikidata: Q712802, region: global}
+  - {name: "Wang Chuanfu", wikipedia: "Wang Chuanfu", wikidata: Q716030, region: global}
+  - {name: "Zhong Shanshan", wikipedia: "Zhong Shanshan", wikidata: Q99312028, region: global}
+  - {name: "William Ding", wikipedia: "Ding Lei", wikidata: Q5278137, region: global}
+  - {name: "Robin Li", wikipedia: "Robin Li", wikidata: Q92985, region: global}
+  - {name: "Eduardo Saverin", wikipedia: "Eduardo Saverin", wikidata: Q312663, region: global}
+  - {name: "Dustin Moskovitz", wikipedia: "Dustin Moskovitz", wikidata: Q370217, region: global}
+  - {name: "George Eastman", wikipedia: "George Eastman", wikidata: Q189147, region: global}
+  - {name: "Thomas Edison", wikipedia: "Thomas Edison", wikidata: Q8743, region: global}
+  - {name: "Milton S. Hershey", wikipedia: "Milton S. Hershey", wikidata: Q737720, region: global}
+  - {name: "Conrad Hilton", wikipedia: "Conrad Hilton", wikidata: Q324956, region: global}
+  - {name: "John Jacob Astor", wikipedia: "John Jacob Astor", wikidata: Q57423, region: global}
+  - {name: "Meyer Amschel Rothschild", wikipedia: "Mayer Amschel Rothschild", wikidata: Q76988, region: global}
+  - {name: "Jakob Fugger", wikipedia: "Jakob Fugger", wikidata: Q65103, region: global}
+  - {name: "Adnan Khashoggi", wikipedia: "Adnan Khashoggi", wikidata: Q359381, region: global}
+  - {name: "Prince Alwaleed bin Talal", wikipedia: "Al Waleed bin Talal Al Saud", wikidata: Q293679, region: global}
+  - {name: "Mohammed Al Fayed", wikipedia: "Mohamed Al-Fayed", wikidata: Q365913, region: global}
+  - {name: "Roman Abramovich", wikipedia: "Roman Abramovich", wikidata: Q171428, region: global}
+  - {name: "Vladimir Potanin", wikipedia: "Vladimir Potanin", wikidata: Q739315, region: global}
+  - {name: "Francois Pinault", wikipedia: "François Pinault", wikidata: Q1451167, region: global}
+  - {name: "Liliane Bettencourt", wikipedia: "Liliane Bettencourt", wikidata: Q297804, region: global}
+  - {name: "Gerald Grosvenor", wikipedia: "Gerald Grosvenor, 6th Duke of Westminster", wikidata: Q336580, region: global}
+  - {name: "Jim Walton", wikipedia: "Jim Walton", wikidata: Q741784, region: global}
+  - {name: "Rob Walton", wikipedia: "Rob Walton", wikidata: Q736477, region: global}
+  - {name: "Julia Koch", wikipedia: "Julia Koch", wikidata: Q75088207, region: global}
+  - {name: "Charles Koch", wikipedia: "Charles Koch", wikidata: Q1066551, region: global}
+  - {name: "Jacqueline Mars", wikipedia: "Jacqueline Mars", wikidata: Q463398, region: global}
+  - {name: "Abigail Johnson", wikipedia: "Abigail Johnson", wikidata: Q321125, region: global}
+  - {name: "Diane Hendricks", wikipedia: "Diane Hendricks", wikidata: Q5271481, region: global}
+  - {name: "Thomas Peterffy", wikipedia: "Thomas Peterffy", wikidata: Q7793127, region: global}
+  - {name: "Daniel Gilbert", wikipedia: "Dan Gilbert", wikidata: Q3290675, region: global}
+  - {name: "Steve Cohen", wikipedia: "Steve Cohen (businessman)", wikidata: Q590212, region: global}
+  - {name: "Thomas Pritzker", wikipedia: "Thomas Pritzker", wikidata: Q7793302, region: global}
+  - {name: "David Tepper", wikipedia: "David Tepper", wikidata: Q459538, region: global}
+  - {name: "John Paulson", wikipedia: "John Paulson", wikidata: Q1395399, region: global}
+  - {name: "Seth Klarman", wikipedia: "Seth Klarman", wikidata: Q14948734, region: global}
+  - {name: "Cathie Wood", wikipedia: "Cathie Wood", wikidata: Q104587868, region: global}
+  - {name: "Naval Ravikant", wikipedia: "Naval Ravikant", wikidata: Q84323677, region: india}
+  - {name: "Aman Gupta", wikipedia: "Aman Gupta", wikidata: Q123692137, region: india}
+  - {name: "Vineeta Singh", wikipedia: "Vineeta Singh", wikidata: Q117040491, region: india}
+  - {name: "Kishore Biyani", wikipedia: "Kishore Biyani", wikidata: Q6416634, region: india}
+  - {name: "Venu Srinivasan", wikipedia: "Venu Srinivasan", wikidata: Q7920469, region: india}
+  - {name: "Pallonji Mistry", wikipedia: "Pallonji Mistry", wikidata: Q2377725, region: india}
+  - {name: "Brijmohan Lall Munjal", wikipedia: "Brijmohan Lall Munjal", wikidata: Q4967996, region: india}
+  - {name: "Vikram Kirloskar", wikipedia: "Vikram Kirloskar", wikidata: Q65962989, region: india}
+  - {name: "Rahul Bajaj", wikipedia: "Rahul Bajaj", wikidata: Q2724084, region: india}
+  - {name: "Sridhar Vembu", wikipedia: "Sridhar Vembu", wikidata: Q104864971, region: india}
+  - {name: "Vinod Khosla", wikipedia: "Vinod Khosla", wikidata: Q738005, region: india}
+  - {name: "Jerry Yang", wikipedia: "Jerry Yang", wikidata: Q215284, region: global}
+  - {name: "David Filo", wikipedia: "David Filo", wikidata: Q347886, region: global}
+  - {name: "Jimmy Wales", wikipedia: "Jimmy Wales", wikidata: Q181, region: global}
+  - {name: "Pierre Omidyar", wikipedia: "Pierre Omidyar", wikidata: Q348483, region: global}
+  - {name: "Meg Whitman", wikipedia: "Meg Whitman", wikidata: Q55174, region: global}
+  - {name: "Safra Catz", wikipedia: "Safra Catz", wikidata: Q450628, region: global}
+  - {name: "Tim Cook", wikipedia: "Tim Cook", wikidata: Q265852, region: global}
+  - {name: "Jony Ive", wikipedia: "Jony Ive", wikidata: Q164750, region: global}
+  - {name: "Andy Grove", wikipedia: "Andrew Grove", wikidata: Q432929, region: global}
+  - {name: "Bob Iger", wikipedia: "Bob Iger", wikidata: Q532423, region: global}
+  - {name: "Magic Johnson", wikipedia: "Magic Johnson", wikidata: Q134183, region: global}
+  - {name: "Dwayne Johnson", wikipedia: "Dwayne Johnson", wikidata: Q10738, region: global}
+  - {name: "Rihanna", wikipedia: "Rihanna", wikidata: Q36844, region: global}
+  - {name: "Taylor Swift", wikipedia: "Taylor Swift", wikidata: Q26876, region: global}
+  - {name: "Tyler Perry", wikipedia: "Tyler Perry", wikidata: Q686301, region: global}
+  - {name: "George Lucas", wikipedia: "George Lucas", wikidata: Q38222, region: global}
+  - {name: "Steven Spielberg", wikipedia: "Steven Spielberg", wikidata: Q8877, region: global}
+  - {name: "Martha Stewart", wikipedia: "Martha Stewart", wikidata: Q234606, region: global}
+  - {name: "Diane von Furstenberg", wikipedia: "Diane von Fürstenberg", wikidata: Q272438, region: global}
+  - {name: "Giorgio Armani", wikipedia: "Giorgio Armani", wikidata: Q157054, region: global}
+  - {name: "Leonardo Del Vecchio", wikipedia: "Leonardo Del Vecchio", wikidata: Q967021, region: global}
+  - {name: "Ferdinand Piech", wikipedia: "Ferdinand Piëch", wikidata: Q78713, region: global}
+  - {name: "Enzo Ferrari", wikipedia: "Enzo Ferrari", wikidata: Q181282, region: global}
+  - {name: "Colin Chapman", wikipedia: "Colin Chapman", wikidata: Q173007, region: global}
+  - {name: "Yvon Chouinard", wikipedia: "Yvon Chouinard", wikidata: Q352268, region: global}
+  - {name: "Dietrich Mateschitz", wikipedia: "Dietrich Mateschitz", wikidata: Q111956, region: global}
+  - {name: "Gerry Harvey", wikipedia: "Gerry Harvey", wikidata: Q5552784, region: global}
+  - {name: "Frank Lowy", wikipedia: "Frank Lowy", wikidata: Q1277577, region: global}
+  - {name: "Kerry Packer", wikipedia: "Kerry Packer", wikidata: Q1412816, region: global}
+  - {name: "Andrew Forrest", wikipedia: "Andrew Forrest", wikidata: Q504773, region: global}
+  - {name: "Mike Cannon-Brookes", wikipedia: "Mike Cannon-Brookes", wikidata: Q23939846, region: global}
+  - {name: "Scott Farquhar", wikipedia: "Scott Farquhar", wikidata: Q23939847, region: global}

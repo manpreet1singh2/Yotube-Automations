@@ -1,0 +1,13 @@
+Fix a video script. Apply ONLY the changes needed to resolve the ISSUES. Everything else stays untouched.
+Language: {{LANGUAGE_NAME}}. {{LANGUAGE_RULES}}
+Allowed actions per segment: "replace" (give a corrected narration; keep claim and sources honest, or reduce the claim to what the sources support), "delete" (the segment cannot be fixed with the sources). Prefer correcting over deleting. A corrected narration must stay about as long as the original.
+Return JSON: {"edits": [{"segment": 12, "action": "replace|delete", "narration": "...", "claim_kind": "fact|opinion|prediction|possibility|lesson", "source_ids": ["S1"]}]}
+
+ISSUES:
+{{ISSUES}}
+
+SEGMENTS WITH ISSUES AND NEIGHBOURS:
+{{SEGMENTS}}
+
+SOURCES:
+{{SOURCES}}

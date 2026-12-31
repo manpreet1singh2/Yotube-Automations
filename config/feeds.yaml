@@ -1,0 +1,52 @@
+# Free public RSS feeds only. Every URL here responded with entries when checked on 2026-12-31.
+# region: global | india. topic is informational.
+feeds:
+  - {name: "Google News: Business (India)", url: "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-IN&gl=IN&ceid=IN:en", region: india, topic: business, aggregator: true}
+  - {name: "Google News: Business (US)", url: "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-US&gl=US&ceid=US:en", region: global, topic: business, aggregator: true}
+  - {name: "Google News: Technology", url: "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=en-US&gl=US&ceid=US:en", region: global, topic: technology, aggregator: true}
+  - {name: "Google News: Startup funding", url: "https://news.google.com/rss/search?q=startup+funding+when:7d&hl=en-US&gl=US&ceid=US:en", region: global, topic: startups, aggregator: true}
+  - {name: "Google News: India startups", url: "https://news.google.com/rss/search?q=india+startup+funding+when:7d&hl=en-IN&gl=IN&ceid=IN:en", region: india, topic: startups, aggregator: true}
+  - {name: "Google News: Billionaires and founders", url: "https://news.google.com/rss/search?q=billionaire+founder+when:7d&hl=en-US&gl=US&ceid=US:en", region: global, topic: people, aggregator: true}
+  - {name: "Google News: Economy", url: "https://news.google.com/rss/search?q=economy+growth+when:7d&hl=en-US&gl=US&ceid=US:en", region: global, topic: economy, aggregator: true}
+  - {name: "Google News: Indian markets", url: "https://news.google.com/rss/search?q=sensex+nifty+markets+when:7d&hl=en-IN&gl=IN&ceid=IN:en", region: india, topic: markets, aggregator: true}
+  - {name: "Google News: Energy investment", url: "https://news.google.com/rss/search?q=renewable+energy+investment+when:7d&hl=en-US&gl=US&ceid=US:en", region: global, topic: energy, aggregator: true}
+  - {name: "BBC Business", publisher: "BBC", url: "http://feeds.bbci.co.uk/news/business/rss.xml", region: global, topic: business}
+  - {name: "BBC Technology", publisher: "BBC", url: "http://feeds.bbci.co.uk/news/technology/rss.xml", region: global, topic: technology}
+  - {name: "New York Times Business", publisher: "The New York Times", url: "https://rss.nytimes.com/services/xml/rss/nyt/Business.xml", region: global, topic: business}
+  - {name: "New York Times Economy", publisher: "The New York Times", url: "https://rss.nytimes.com/services/xml/rss/nyt/Economy.xml", region: global, topic: economy}
+  - {name: "New York Times Technology", publisher: "The New York Times", url: "https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml", region: global, topic: technology}
+  - {name: "The Guardian Business", publisher: "The Guardian", url: "https://www.theguardian.com/uk/business/rss", region: global, topic: business}
+  - {name: "The Guardian Technology", publisher: "The Guardian", url: "https://www.theguardian.com/uk/technology/rss", region: global, topic: technology}
+  - {name: "CNBC Top News", publisher: "CNBC", url: "https://www.cnbc.com/id/100003114/device/rss/rss.html", region: global, topic: business}
+  - {name: "CNBC Business", publisher: "CNBC", url: "https://www.cnbc.com/id/10001147/device/rss/rss.html", region: global, topic: business}
+  - {name: "CNBC Technology", publisher: "CNBC", url: "https://www.cnbc.com/id/19854910/device/rss/rss.html", region: global, topic: technology}
+  - {name: "CNBC Economy", publisher: "CNBC", url: "https://www.cnbc.com/id/20910258/device/rss/rss.html", region: global, topic: economy}
+  - {name: "MarketWatch", publisher: "MarketWatch", url: "http://feeds.marketwatch.com/marketwatch/topstories/", region: global, topic: markets}
+  - {name: "Economic Times Markets", publisher: "Economic Times", url: "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms", region: india, topic: markets}
+  - {name: "Economic Times Industry", publisher: "Economic Times", url: "https://economictimes.indiatimes.com/industry/rssfeeds/13352306.cms", region: india, topic: business}
+  - {name: "Economic Times Economy", publisher: "Economic Times", url: "https://economictimes.indiatimes.com/news/economy/rssfeeds/1373380680.cms", region: india, topic: economy}
+  - {name: "Mint Companies", publisher: "Mint", url: "https://www.livemint.com/rss/companies", region: india, topic: business}
+  - {name: "Mint Markets", publisher: "Mint", url: "https://www.livemint.com/rss/markets", region: india, topic: markets}
+  - {name: "Mint Economy", publisher: "Mint", url: "https://www.livemint.com/rss/economy", region: india, topic: economy}
+  - {name: "The Hindu BusinessLine", publisher: "The Hindu BusinessLine", url: "https://www.thehindubusinessline.com/feeder/default.rss", region: india, topic: business}
+  - {name: "The Hindu BusinessLine Economy", publisher: "The Hindu BusinessLine", url: "https://www.thehindubusinessline.com/economy/feeder/default.rss", region: india, topic: economy}
+  - {name: "Hindustan Times Business", publisher: "Hindustan Times", url: "https://www.hindustantimes.com/feeds/rss/business/rssfeed.xml", region: india, topic: business}
+  - {name: "Times of India Business", publisher: "Times of India", url: "https://timesofindia.indiatimes.com/rssfeeds/1898055.cms", region: india, topic: business}
+  - {name: "NDTV Profit", publisher: "NDTV Profit", url: "https://feeds.feedburner.com/ndtvprofit-latest", region: india, topic: markets}
+  - {name: "Indian Express Business", publisher: "Indian Express", url: "https://indianexpress.com/section/business/feed/", region: india, topic: business}
+  - {name: "CNBC-TV18", publisher: "CNBC-TV18", url: "https://www.cnbctv18.com/commonfeeds/v1/cne/rss/market.xml", region: india, topic: markets}
+  - {name: "Inc42", publisher: "Inc42", url: "https://inc42.com/feed/", region: india, topic: startups}
+  - {name: "YourStory", publisher: "YourStory", url: "https://yourstory.com/feed", region: india, topic: startups}
+  - {name: "TechCrunch", publisher: "TechCrunch", url: "https://techcrunch.com/feed/", region: global, topic: startups}
+  - {name: "TechCrunch Startups", publisher: "TechCrunch", url: "https://techcrunch.com/category/startups/feed/", region: global, topic: startups}
+  - {name: "The Verge", publisher: "The Verge", url: "https://www.theverge.com/rss/index.xml", region: global, topic: technology}
+  - {name: "Ars Technica", publisher: "Ars Technica", url: "https://feeds.arstechnica.com/arstechnica/index", region: global, topic: technology}
+  - {name: "Wired Business", publisher: "Wired", url: "https://www.wired.com/feed/category/business/latest/rss", region: global, topic: business}
+  - {name: "MIT Technology Review", publisher: "MIT Technology Review", url: "https://www.technologyreview.com/feed/", region: global, topic: technology}
+  - {name: "Al Jazeera", publisher: "Al Jazeera", url: "https://www.aljazeera.com/xml/rss/all.xml", region: global, topic: economy}
+  - {name: "Fortune", publisher: "Fortune", url: "https://fortune.com/feed/", region: global, topic: business}
+  - {name: "Forbes Business", publisher: "Forbes", url: "https://www.forbes.com/business/feed/", region: global, topic: business}
+  - {name: "Investing.com", publisher: "Investing.com", url: "https://www.investing.com/rss/news.rss", region: global, topic: markets}
+  - {name: "Seeking Alpha Market Currents", publisher: "Seeking Alpha", url: "https://seekingalpha.com/market_currents.xml", region: global, topic: markets}
+  - {name: "Axios", publisher: "Axios", url: "https://api.axios.com/feed/", region: global, topic: business}
+  - {name: "South China Morning Post Business", publisher: "South China Morning Post", url: "https://www.scmp.com/rss/92/feed", region: global, topic: business}

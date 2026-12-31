@@ -1,0 +1,12 @@
+Plan a video about: {{SUBJECT}}. Kind: {{KIND}}. Language of the video: {{LANGUAGE}}.
+Use ONLY the facts below (ids F1..). Total about {{N_SEGMENTS}} segments of 2-4 sentences each.
+
+Required story arc:
+{{ARC}}
+
+Return a JSON array of beats in story order. Each beat:
+{"section": one of hook|intro|body|lessons|risks|conclusion, "purpose": "what this beat tells, one line", "fact_ids": ["F3","F7"], "claim_kind": "fact|opinion|prediction|possibility|lesson", "segments": how many segments this beat needs (1-4)}
+The beats' "segments" must add up to about {{N_SEGMENTS}}. First beat is the hook (a surprising, true, sourced opening that fits in 15 seconds). Last beat is the conclusion. Sections must stay in the order given. Do not invent beats the facts cannot support; if a fact does not exist for a mistakes/failures beat, omit that beat.
+
+FACTS:
+{{FACTS}}

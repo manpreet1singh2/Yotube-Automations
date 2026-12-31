@@ -1,0 +1,136 @@
+name: Daily video
+
+# GitHub cron runs in UTC and can be delayed by many minutes at busy times.
+#   12:15 UTC = 17:45 IST: starts early so the upload lands around 18:30 IST.
+#   14:30 UTC = 20:00 IST: retry. The one-video-per-day guard makes it a no-op if the first run published.
+on:
+  schedule:
+    - cron: "15 12 * * *"
+    - cron: "30 14 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: make the video but do NOT upload it"
+        type: boolean
+        default: true
+      kind:
+        description: "Kind of video"
+        type: choice
+        default: auto
+        options: [auto, documentary, opportunity]
+      language:
+        description: "Language"
+        type: choice
+        default: auto
+        options: [auto, en, hi]
+
+# Never two runs at once; a second one waits for the first.
+concurrency:
+  group: daily-video
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  make-video:
+    # Stop switch: set the repository variable CHANNEL to "off" (Settings > Secrets and variables > Actions > Variables).
+    if: ${{ vars.CHANNEL != 'off' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      DRY_RUN: ${{ inputs.dry_run == true }}
+      KIND: ${{ inputs.kind }}
+      LANGUAGE: ${{ inputs.language }}
+      # Extra system packages other parts of the project need: add them to this one line.
+      APT_PACKAGES: "ffmpeg libraqm0 libfribidi0 libharfbuzz0b"
+      # Extra Python packages needed beyond requirements.txt: add them to this one line.
+      PIP_EXTRAS: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq $APT_PACKAGES
+
+      - name: Cache voice models and downloads
+        uses: actions/cache@v4
+        with:
+          path: .cache
+          key: cache-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
+          restore-keys: cache-${{ runner.os }}-
+
+      - name: Install Python packages
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+          if [ -n "$PIP_EXTRAS" ]; then pip install $PIP_EXTRAS; fi
+
+      - name: Quick tests
+        run: python -m pytest -q -x
+
+      - name: Make and publish today's video
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+        run: |
+          args=""
+          if [ "$DRY_RUN" = "true" ]; then args="$args --dry-run"; fi
+          if [ -n "$KIND" ] && [ "$KIND" != "auto" ]; then args="$args --kind $KIND"; fi
+          if [ -n "$LANGUAGE" ] && [ "$LANGUAGE" != "auto" ]; then args="$args --language $LANGUAGE"; fi
+          python -m wealthdocs run $args
+
+      - name: Save the written files (script, research, checks, metadata)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-details
+          path: |
+            work/**/script.json
+            work/**/research.json
+            work/**/qa.json
+            work/**/metadata.json
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Save the video and thumbnail (dry runs and failures only)
+        if: ${{ failure() || inputs.dry_run == true }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-video
+          path: |
+            work/**/*.mp4
+            work/**/thumbnail.jpg
+          if-no-files-found: ignore
+          retention-days: 3
+
+      # The daily commit also counts as repository activity, which stops GitHub from
+      # switching off scheduled workflows after 60 quiet days.
+      - name: Save history to main
+        if: ${{ !cancelled() && inputs.dry_run != true }}
+        run: |
+          if git diff --quiet -- data/history.json && [ -z "$(git ls-files --others --exclude-standard data/history.json)" ]; then
+            echo "History unchanged."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/history.json
+          git commit -m "Update publish history [skip ci]"
+          for attempt in 1 2 3 4 5; do
+            git pull --rebase origin main && git push origin HEAD:main && exit 0
+            echo "Push failed (attempt $attempt); retrying."
+            sleep $((attempt * 5))
+          done
+          echo "Could not push history." >&2
+          exit 1

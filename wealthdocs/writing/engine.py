@@ -1,0 +1,470 @@
+"""write_script / review / revise / fit_duration."""
+from __future__ import annotations
+
+import copy
+import logging
+import math
+import re
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from ..llm import LLMError, MockLLM
+from ..models import CLAIM_KINDS, SECTIONS, VISUAL_KINDS, Check, QAReport, ResearchPack, Script, Segment
+from . import checks, rules
+
+log = logging.getLogger("wealthdocs.writing")
+PROMPTS = Path(__file__).parent / "prompts"
+LANG_NAME = {"en": "English", "hi": "Hindi"}
+LANG_RULES = {
+    "en": ("Clear documentary English. Write numbers so a voice reads them naturally: say 'percent' and 'dollars' in words, "
+           "write large figures as '1.2 billion dollars', years as digits (2025). No symbols such as % $ & /."),
+    "hi": ("Natural spoken Hindi in Devanagari script only, as people actually talk. Common English business words Hindi speakers use "
+           "(जैसे बिज़नेस, कंपनी, स्टार्टअप, इन्वेस्टमेंट, मार्केट) are fine but must be written in Devanagari. NO Roman-script Hindi, no needless English mixing. "
+           "Write ALL numbers and years as Devanagari words (for example 'दो हज़ार पच्चीस', 'पंद्रह प्रतिशत', 'बारह करोड़'): never digits, never % or $ symbols."),
+}
+SOURCE_CHARS_PER_REQUEST = 14000
+MAX_SOURCE_CHARS = 9000        # per source, for the fact sheet
+REVIEW_SOURCE_CHARS = 5000     # per cited source in the claim check
+REVIEW_BATCH = 14              # segments per claim-check request
+
+
+def _prompt(name: str, **values: str) -> str:
+    text = (PROMPTS / (name + ".txt")).read_text(encoding="utf-8")
+    for k, v in values.items():
+        text = text.replace("{{%s}}" % k.upper(), str(v))
+    return text
+
+
+def _system() -> str:
+    return (PROMPTS / "system.txt").read_text(encoding="utf-8")
+
+
+def _is_mock(cfg: Any, llm: Any) -> bool:
+    return bool(getattr(cfg, "mock", False)) or isinstance(llm, MockLLM)
+
+
+def _wpm(cfg: Any, language: str) -> float:
+    return float((cfg.get("voice.words_per_minute", {}) or {}).get(language, 150 if language == "en" else 135))
+
+
+def _fmt_source(src: Any, limit: int) -> str:
+    when = src.published or "date unknown"
+    return "[%s] %s | %s | %s | published %s\n%s" % (src.id, src.title, src.publisher, src.kind, when, (src.text or "")[:limit])
+
+
+def _chunks(pack: ResearchPack, per_request: int, per_source: int) -> List[str]:
+    """Group sources (splitting long ones) into blocks that fit one request."""
+    pieces: List[str] = []
+    for s in pack.sources:
+        body = (s.text or "")[:per_source]
+        step = per_request - 400
+        parts = [body[i:i + step] for i in range(0, max(len(body), 1), step)] or [""]
+        for n, part in enumerate(parts):
+            head = "[%s] %s | %s | %s | published %s%s\n" % (s.id, s.title, s.publisher, s.kind, s.published or "date unknown",
+                                                           " (part %d)" % (n + 1) if len(parts) > 1 else "")
+            pieces.append(head + part)
+    for dp in pack.data_points[:40]:
+        pieces.append("[%s] data: %s = %s" % (dp.get("source_id", ""), dp.get("label", ""), dp.get("value", "")))
+    blocks, cur = [], ""
+    for p in pieces:
+        if cur and len(cur) + len(p) > per_request:
+            blocks.append(cur)
+            cur = ""
+        cur += p + "\n\n"
+    if cur.strip():
+        blocks.append(cur)
+    return blocks
+
+
+def _as_list(data: Any, *keys: str) -> List[Any]:
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for k in keys:
+            if isinstance(data.get(k), list):
+                return data[k]
+        for v in data.values():
+            if isinstance(v, list):
+                return v
+    return []
+
+
+# ------------------------------------------------------------------ write
+
+def extract_facts(cfg: Any, llm: Any, pack: ResearchPack, max_facts: int = 70) -> List[Dict[str, Any]]:
+    ids = {s.id for s in pack.sources}
+    facts: List[Dict[str, Any]] = []
+    blocks = _chunks(pack, SOURCE_CHARS_PER_REQUEST, MAX_SOURCE_CHARS)
+    per = max(12, max_facts // max(1, len(blocks)))
+    for block in blocks[:8]:
+        data = llm.json(_prompt("facts", subject=pack.topic.subject, kind=pack.topic.kind, max_facts=per, sources=block),
+                        system=_system(), temperature=0.2)
+        for item in _as_list(data, "facts"):
+            if not isinstance(item, dict) or not str(item.get("text", "")).strip():
+                continue
+            sids = [i for i in (item.get("source_ids") or []) if i in ids]
+            if not sids:
+                continue
+            kind = item.get("kind") if item.get("kind") in ("fact", "opinion", "prediction", "possibility") else "fact"
+            facts.append({"text": str(item["text"]).strip(), "kind": kind, "who": str(item.get("who", "") or ""),
+                          "source_ids": sids, "date": str(item.get("date", "") or "")})
+    for n, f in enumerate(facts[:max_facts + 20]):
+        f["id"] = "F%d" % (n + 1)
+    return facts[:max_facts + 20]
+
+
+def _fmt_facts(facts: List[Dict[str, Any]]) -> str:
+    return "\n".join("%s | %s | %s | %s | %s | %s" % (f["id"], f["kind"], f["who"] or "-", f["date"] or "-",
+                                                    ",".join(f["source_ids"]), f["text"]) for f in facts)
+
+
+def _n_segments(cfg: Any, language: str) -> int:
+    words = checks.target_words(cfg, language)
+    return max(40, min(60, int(round(words / 26.0))))
+
+
+def build_outline(cfg: Any, llm: Any, pack: ResearchPack, facts: List[Dict[str, Any]], n_segments: int) -> List[Dict[str, Any]]:
+    arc = (PROMPTS / ("arc_%s.txt" % pack.topic.kind)).read_text(encoding="utf-8")
+    data = llm.json(_prompt("outline", subject=pack.topic.subject, kind=pack.topic.kind, language=LANG_NAME[pack.topic.language],
+                            n_segments=n_segments, arc=arc, facts=_fmt_facts(facts)), system=_system(), temperature=0.3)
+    beats = []
+    for b in _as_list(data, "beats", "outline"):
+        if not isinstance(b, dict):
+            continue
+        sec = b.get("section") if b.get("section") in SECTIONS else "body"
+        beats.append({"section": sec, "purpose": str(b.get("purpose", "")), "fact_ids": [str(x) for x in b.get("fact_ids", []) or []],
+                      "claim_kind": b.get("claim_kind") if b.get("claim_kind") in CLAIM_KINDS else "fact",
+                      "segments": max(1, min(4, int(b.get("segments", 1) or 1)))})
+    if not beats:
+        raise LLMError("The model returned no usable outline")
+    beats.sort(key=lambda b: SECTIONS.index(b["section"]))  # keeps the required section order
+    if beats[0]["section"] != "hook":
+        beats.insert(0, {"section": "hook", "purpose": "Open with the most striking sourced fact", "fact_ids": beats[0]["fact_ids"][:1],
+                         "claim_kind": "fact", "segments": 1})
+    if beats[-1]["section"] != "conclusion":
+        beats.append({"section": "conclusion", "purpose": "A meaningful closing thought", "fact_ids": [], "claim_kind": "lesson", "segments": 1})
+    return beats
+
+
+def _clean_segment(raw: Dict[str, Any], section: str, valid_ids: set, entities_default: List[str]) -> Optional[Segment]:
+    narration = " ".join(str(raw.get("narration", "")).split())
+    if not narration:
+        return None
+    kind = raw.get("claim_kind") if raw.get("claim_kind") in CLAIM_KINDS else "fact"
+    vk = raw.get("visual_kind") if raw.get("visual_kind") in VISUAL_KINDS else "concept"
+    sids = [i for i in (raw.get("source_ids") or []) if i in valid_ids]
+    ents = [str(e) for e in (raw.get("entities") or []) if str(e).isascii()] or list(entities_default)
+    query = str(raw.get("visual_query", "")).strip()
+    if not query or not query.isascii():
+        query = (ents[0] if ents else "business") + " " + vk
+    card = raw.get("card") if isinstance(raw.get("card"), dict) else None
+    on_screen = " ".join(str(raw.get("on_screen", "")).split()) or narration.split(".")[0][:40]
+    return Segment(index=0, section=section, narration=narration, on_screen=on_screen, claim_kind=kind,
+                   source_ids=sids, visual_kind=vk, visual_query=query, entities=ents, card=card)
+
+
+def _write_segments(cfg: Any, llm: Any, pack: ResearchPack, facts: List[Dict[str, Any]], beats: List[Dict[str, Any]]) -> List[Segment]:
+    lang = pack.topic.language
+    valid = {s.id for s in pack.sources}
+    by_id = {f["id"]: f for f in facts}
+    total = sum(b["segments"] for b in beats)
+    wps = int(round(checks.target_words(cfg, lang) / max(total, 1)))
+    out: List[Segment] = []
+    batch: List[Dict[str, Any]] = []
+    batches: List[List[Dict[str, Any]]] = []
+    count = 0
+    for b in beats:
+        batch.append(b)
+        count += b["segments"]
+        if count >= 12:
+            batches.append(batch)
+            batch, count = [], 0
+    if batch:
+        batches.append(batch)
+    for batch in batches:
+        need = sum(b["segments"] for b in batch)
+        fact_ids = []
+        for b in batch:
+            for fid in b["fact_ids"]:
+                if fid in by_id and fid not in fact_ids:
+                    fact_ids.append(fid)
+        sub = [by_id[i] for i in fact_ids] or facts[:10]
+        beat_text = "\n".join("%d. section=%s, %d segment(s), claim_kind=%s, facts=%s: %s" % (
+            n + 1, b["section"], b["segments"], b["claim_kind"], ",".join(b["fact_ids"]) or "-", b["purpose"]) for n, b in enumerate(batch))
+        prev = "\n".join(s.narration for s in out[-3:]) or "(this is the start of the video)"
+        data = llm.json(_prompt("segments", kind=pack.topic.kind, subject=pack.topic.subject, language_name=LANG_NAME[lang],
+                                language_rules=LANG_RULES[lang], words_per_segment=wps, previous=prev, beats=beat_text,
+                                facts=_fmt_facts(sub)), system=_system(), temperature=0.5, max_output_tokens=12000)
+        raws = [r for r in _as_list(data, "segments") if isinstance(r, dict)]
+        sections_plan = [b["section"] for b in batch for _ in range(b["segments"])]
+        for n, raw in enumerate(raws):
+            section = sections_plan[min(n, len(sections_plan) - 1)]
+            seg = _clean_segment(raw, section, valid, [pack.topic.subject])
+            if seg:
+                out.append(seg)
+        if len(raws) < need * 0.6:
+            log.warning("Model wrote %d of %d requested segments", len(raws), need)
+    for i, s in enumerate(out):
+        s.index = i
+    return out
+
+
+def _digest(segs: List[Segment]) -> str:
+    return "\n".join("%d: %s" % (s.index, " ".join(s.narration.split()[:14])) for s in segs)
+
+
+def _write_meta(cfg: Any, llm: Any, pack: ResearchPack, segs: List[Segment]) -> Dict[str, Any]:
+    lang = pack.topic.language
+    data = llm.json(_prompt("meta", language_name=LANG_NAME[lang], kind=pack.topic.kind, subject=pack.topic.subject,
+                            language_rules=LANG_RULES[lang], digest=_digest(segs)), system=_system(), temperature=0.4)
+    if isinstance(data, list) and data:
+        data = data[0]
+    data = data if isinstance(data, dict) else {}
+    title = " ".join(str(data.get("title", "")).split())
+    if len(title) > 95:
+        title = title[:92].rsplit(" ", 1)[0] + "..."
+    return {"title": title, "description": str(data.get("description", "")).strip(),
+            "tags": [str(t).strip() for t in (data.get("tags") or []) if str(t).strip()][:15],
+            "thumbnail_text": " ".join(str(data.get("thumbnail_text", "")).split())}
+
+
+def write_script(cfg: Any, llm: Any, pack: ResearchPack) -> Script:
+    if _is_mock(cfg, llm):
+        from .fixtures import build_fixture
+        return build_fixture(cfg, pack)
+    topic = pack.topic
+    facts = extract_facts(cfg, llm, pack)
+    if len(facts) < 8:
+        raise LLMError("Only %d sourced facts could be extracted; not enough to write a video" % len(facts))
+    beats = build_outline(cfg, llm, pack, facts, _n_segments(cfg, topic.language))
+    segs = _write_segments(cfg, llm, pack, facts, beats)
+    if not segs:
+        raise LLMError("The model wrote no segments")
+    meta = _write_meta(cfg, llm, pack, segs)
+    return Script(topic=topic, language=topic.language, title=meta["title"], description=meta["description"],
+                  tags=meta["tags"], segments=segs, thumbnail_text=meta["thumbnail_text"])
+
+
+# ------------------------------------------------------------------ review
+
+def _cited_sources(pack: ResearchPack, segs: List[Segment]) -> str:
+    ids: List[str] = []
+    for s in segs:
+        for i in s.source_ids:
+            if i not in ids:
+                ids.append(i)
+    return "\n\n".join(_fmt_source(pack.source(i), REVIEW_SOURCE_CHARS) for i in ids if pack.source(i)) or "(no sources cited)"
+
+
+def llm_checks(cfg: Any, llm: Any, script: Script, pack: ResearchPack) -> List[Check]:
+    out: List[Check] = []
+    unsupported: List[str] = []
+    try:
+        factual = [s for s in script.segments if s.claim_kind != "lesson" or s.source_ids]
+        for i in range(0, len(factual), REVIEW_BATCH):
+            part = factual[i:i + REVIEW_BATCH]
+            seg_text = "\n".join("[%d] claim_kind=%s sources=%s :: %s" % (s.index, s.claim_kind, ",".join(s.source_ids) or "-", s.narration) for s in part)
+            data = llm.json(_prompt("review_claims", segments=seg_text, sources=_cited_sources(pack, part)),
+                            system=_system(), role="review", temperature=0.0)
+            for item in _as_list(data, "unsupported"):
+                if isinstance(item, dict) and str(item.get("sentence", "")).strip():
+                    unsupported.append("segment %s: \"%s\" (%s)" % (item.get("segment", "?"), str(item["sentence"]).strip(),
+                                                                       str(item.get("reason", "")).strip()[:160]))
+        out.append(Check("unsupported_claims", not unsupported, " || ".join(unsupported)[:4000]))
+        narration = "\n".join("%d: %s" % (s.index, s.narration) for s in script.segments)
+        data = llm.json(_prompt("review_overall", kind=script.topic.kind, subject=script.topic.subject,
+                                language_name=LANG_NAME[script.language], narration=narration),
+                        system=_system(), role="review", temperature=0.0, max_output_tokens=4000)
+        data = data if isinstance(data, dict) else {}
+        for name in ("logical_flow", "usefulness", "no_filler", "predictions_distinguished"):
+            res = data.get(name) or {}
+            issues = [str(x) for x in (res.get("issues") or [])] if isinstance(res, dict) else []
+            ok = bool(res.get("pass", True)) if isinstance(res, dict) else True
+            out.append(Check("llm_" + name, ok, "; ".join(issues)[:1500]))
+    except LLMError as exc:
+        out.append(Check("llm_review_completed", False, "The review model could not run: %s" % str(exc)[:300]))
+    return out
+
+
+def review(cfg: Any, llm: Any, script: Script, pack: ResearchPack) -> QAReport:
+    report = QAReport(checks=checks.all_deterministic(cfg, script, pack))
+    if _is_mock(cfg, llm):
+        report.checks.append(Check("llm_review_skipped_in_mock", True, "mock run", blocking=False))
+        return report
+    report.extend(llm_checks(cfg, llm, script, pack))
+    return report
+
+
+# ------------------------------------------------------------------ revise
+
+def _reindex(segs: List[Segment]) -> List[Segment]:
+    for i, s in enumerate(segs):
+        s.index = i
+    return segs
+
+
+def _issue_segments(report: QAReport) -> Dict[int, List[str]]:
+    found: Dict[int, List[str]] = {}
+    for c in report.failures():
+        for part in re.split(r" \|\| |; (?=segment )", c.detail):
+            for m in re.finditer(r"segment (\d+)", part):
+                found.setdefault(int(m.group(1)), []).append("%s: %s" % (c.name, part.strip()))
+                break
+    return found
+
+
+def revise(cfg: Any, llm: Any, script: Script, pack: ResearchPack, report: QAReport) -> Script:
+    new = copy.deepcopy(script)
+    if _is_mock(cfg, llm):
+        return new
+    issues = _issue_segments(report)
+    general = [("%s: %s" % (c.name, c.detail)) for c in report.failures() if not re.search(r"segment \d+", c.detail)]
+    if issues:
+        want = set()
+        for i in issues:
+            want.update([i - 1, i, i + 1])
+        part = [s for s in new.segments if s.index in want]
+        text = "\n".join("[%d] section=%s claim_kind=%s sources=%s %s:: %s" % (
+            s.index, s.section, s.claim_kind, ",".join(s.source_ids) or "-", "(HAS ISSUE) " if s.index in issues else "", s.narration) for s in part)
+        issue_text = "\n".join("- segment %d: %s" % (i, " / ".join(v)) for i, v in sorted(issues.items()))
+        data = llm.json(_prompt("revise", language_name=LANG_NAME[new.language], language_rules=LANG_RULES[new.language],
+                                issues=issue_text, segments=text, sources=_cited_sources(pack, part)),
+                        system=_system(), temperature=0.2, max_output_tokens=8000)
+        valid = {s.id for s in pack.sources}
+        drop = set()
+        for e in _as_list(data, "edits"):
+            if not isinstance(e, dict):
+                continue
+            try:
+                idx = int(e.get("segment"))
+            except (TypeError, ValueError):
+                continue
+            if idx not in issues:
+                continue  # only the flagged segments may change
+            seg = next((s for s in new.segments if s.index == idx), None)
+            if seg is None:
+                continue
+            if e.get("action") == "delete":
+                if seg.section not in ("hook", "conclusion"):
+                    drop.add(idx)
+            elif str(e.get("narration", "")).strip():
+                seg.narration = " ".join(str(e["narration"]).split())
+                if e.get("claim_kind") in CLAIM_KINDS:
+                    seg.claim_kind = e["claim_kind"]
+                sids = [i for i in (e.get("source_ids") or []) if i in valid]
+                if sids:
+                    seg.source_ids = sids
+        new.segments = [s for s in new.segments if s.index not in drop]
+    if any(c.name in ("title_and_description", "language_script") and ("title" in c.detail or c.name == "title_and_description")
+           for c in report.failures()):
+        meta = _write_meta(cfg, llm, pack, new.segments)
+        if meta["title"]:
+            new.title, new.thumbnail_text = meta["title"], meta["thumbnail_text"] or new.thumbnail_text
+        if meta["description"]:
+            new.description = meta["description"]
+    if general:
+        log.info("Not fixed by revise (structural): %s", [g[:60] for g in general])
+    _reindex(new.segments)
+    return new
+
+
+# ------------------------------------------------------------------ fit_duration
+
+def _protected(seg: Segment, script: Script) -> bool:
+    if seg.section in ("hook", "conclusion"):
+        return True
+    low = seg.narration.lower()
+    marks = rules.DISCLAIMER_HI if script.language == "hi" else rules.DISCLAIMER_EN
+    return any(m in low for m in marks)
+
+
+def _value(seg: Segment, script: Script) -> float:
+    sections = [s for s in script.segments if s.section == seg.section]
+    v = 1.0 + 0.5 * len(seg.source_ids) + (1.0 if seg.card else 0.0)
+    v += {"fact": 0.5, "opinion": 0.3, "prediction": 0.4, "possibility": 0.2, "lesson": 0.6}.get(seg.claim_kind, 0)
+    if sections and sections[0] is seg:
+        v += 2.0  # first beat of a section introduces it
+    if seg.section in ("lessons", "risks"):
+        v += 0.5
+    return v
+
+
+def _cut(script: Script, words_to_cut: int) -> Script:
+    pool = [s for s in script.segments if not _protected(s, script)]
+    pool.sort(key=lambda s: (_value(s, script) / max(len(s.narration.split()), 1), -s.index))
+    drop, cut = set(), 0
+    min_keep = 36
+    for s in pool:
+        if cut >= words_to_cut or len(script.segments) - len(drop) <= min_keep:
+            break
+        n = len(s.narration.split())
+        if cut + n > words_to_cut * 1.35 and cut > 0:
+            continue
+        drop.add(s.index)
+        cut += n
+    script.segments = [s for s in script.segments if s.index not in drop]
+    return script
+
+
+def _extend(cfg: Any, llm: Any, script: Script, pack: ResearchPack, missing_words: int) -> Script:
+    if _is_mock(cfg, llm):
+        from .fixtures import bonus_segments
+        have = {s.narration for s in script.segments}
+        extra = [s for s in bonus_segments(cfg, pack) if s.narration not in have]
+        got = 0
+        while extra and got < missing_words:
+            seg = extra.pop(0)
+            got += len(seg.narration.split())
+            at = max(i for i, s in enumerate(script.segments) if s.section == "body")
+            script.segments.insert(at + 1, seg)
+        return script
+    lang = script.language
+    wps = 26 if lang == "en" else 24
+    n_new = max(1, min(12, int(math.ceil(missing_words / float(wps)))))
+    existing = "\n".join("%d [%s]: %s" % (s.index, s.section, s.narration) for s in script.segments)
+    data = llm.json(_prompt("extend", kind=script.topic.kind, subject=script.topic.subject, language_name=LANG_NAME[lang],
+                            language_rules=LANG_RULES[lang], missing_words=missing_words, n_new=n_new, words_per_segment=wps,
+                            existing=existing, sources=_chunks(pack, 30000, 7000)[0] if pack.sources else ""),
+                    system=_system(), temperature=0.5, max_output_tokens=8000)
+    valid = {s.id for s in pack.sources}
+    inserts = []
+    for raw in _as_list(data, "segments"):
+        if not isinstance(raw, dict):
+            continue
+        try:
+            after = int(raw.get("after"))
+        except (TypeError, ValueError):
+            continue
+        anchor = next((s for s in script.segments if s.index == after), None)
+        if anchor is None or anchor.section in ("hook", "conclusion"):
+            continue
+        seg = _clean_segment(raw, anchor.section, valid, [pack.topic.subject])
+        if seg and seg.narration not in {s.narration for s in script.segments}:
+            inserts.append((anchor, seg))
+    grouped: Dict[int, List[Segment]] = {}
+    anchors: Dict[int, Segment] = {}
+    for anchor, seg in inserts:
+        grouped.setdefault(id(anchor), []).append(seg)
+        anchors[id(anchor)] = anchor
+    for key, segs in grouped.items():
+        pos = next(i for i, s in enumerate(script.segments) if s is anchors[key])
+        script.segments[pos + 1:pos + 1] = segs
+    return script
+
+
+def fit_duration(cfg: Any, llm: Any, script: Script, pack: ResearchPack, measured_seconds: float) -> Script:
+    new = copy.deepcopy(script)
+    target = float(cfg.get("duration.target", 540))
+    delta = target - float(measured_seconds)
+    words = max(new.word_count(), 1)
+    pad = cfg.get("duration.intro_seconds", 3.0) + cfg.get("duration.outro_seconds", 4.0)
+    wps = words / max(measured_seconds - pad, 1.0)  # words per second as actually spoken
+    need = int(abs(delta) * wps)
+    if need < 15:
+        return new
+    if delta > 0:
+        new = _extend(cfg, llm, new, pack, need)
+    else:
+        new = _cut(new, need)
+    return Script(topic=new.topic, language=new.language, title=new.title, description=new.description, tags=new.tags,
+                  segments=_reindex(new.segments), thumbnail_text=new.thumbnail_text)

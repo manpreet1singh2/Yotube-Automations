@@ -1,0 +1,88 @@
+# Media sources and licences
+
+Every picture or clip in a video is one of: (1) a licensed file from Wikimedia Commons, (2) optional free stock
+(Pexels / Pixabay) for generic b-roll, or (3) a card the channel generates itself with Pillow. Nothing is paid and no
+free trial is used. Code: `wealthdocs/visuals/`.
+
+## 1. Wikimedia Commons (no key)
+
+Used for named people, companies, places and events, via the public MediaWiki API with the User-Agent
+`wealthdocs/1.0 (YouTube documentary bot)`, one request at a time, spaced out, with backoff on HTTP 429/5xx.
+
+How a file is found: the Wikipedia article's lead image and the images used in the article, plus a Commons search
+for the exact name. A file is kept only if its title, description or categories contain every token of the name
+(the article's lead image is trusted). If nothing passes, a generated card is shown instead of unrelated stock.
+Pictures of a person are never taken from Pexels or Pixabay.
+
+Accepted licences (`visuals.allowed_licenses` in `config/channel.yaml`):
+
+| Accepted | Notes |
+|---|---|
+| Public domain (PD-*, "Public domain") | No attribution legally required; we credit anyway. |
+| CC0 | Same. |
+| CC BY (any version) | Attribution required: author, licence, link. |
+
+Always rejected: fair-use / non-free files, CC BY-NC, CC BY-ND, GFDL-only, "Attribution" without a CC version, files
+with a `NonFree` flag or a `trademarked` restriction, logos/seals/coins/stamps/maps/posters by title or category,
+SVG/GIF/PDF/TIFF, images under 1000 px wide.
+
+**Why CC BY-SA is off by default.** BY-SA requires adaptations to be shared under the same licence. A video is an
+adaptation of its pictures and the whole video, including narration and music, could be argued to need BY-SA. That
+is unsettled and not worth the risk for a monetised channel. Add `"CC BY-SA"` to `allowed_licenses` only after
+deciding to accept that risk.
+
+The licence is read from the Commons `extmetadata` (`LicenseShortName`, `UsageTerms`, `LicenseUrl`, `Artist`,
+`Restrictions`, `NonFree`, `Categories`), HTML is stripped from the artist, and large files are fetched as the API's
+1920 px thumbnail rendering.
+
+## 2. Optional stock: Pexels and Pixabay
+
+Only used when the free API key is set as a secret (`PEXELS_API_KEY`, `PIXABAY_API_KEY`), only for
+industry / concept / place b-roll, never for a named person. Short landscape HD clips are preferred, then photos.
+
+Terms checked on 2026-12-31:
+
+* **Pexels** (`pexels.com/api/documentation`, `pexels.com/license`): API is free, key issued instantly, default
+  200 requests/hour and 20,000/month. The Pexels licence allows free commercial use and modification without
+  attribution. Prohibited: selling unaltered copies, implying endorsement by people or brands shown, trademark use,
+  showing identifiable people in a bad light. The API docs ask that applications show a prominent link to Pexels
+  and credit photographers where possible, so every Pexels asset carries the photographer and the Pexels page URL
+  and the video description should list them. The licence page says nothing specific about YouTube monetisation or
+  Content ID.
+* **Pixabay** (`pixabay.com/service/license-summary`): free commercial use, attribution not required, modification
+  allowed. Prohibited: selling or distributing unmodified files, using recognisable trademarks/logos commercially,
+  using identifiable people in a misleading or immoral way. Content ID is not mentioned. The API documentation page
+  (`pixabay.com/api/docs`) answered HTTP 429 when fetched, so the API terms were NOT re-verified in this session. From
+  earlier knowledge: free key, 100 requests per minute, files must be downloaded rather than hotlinked (we download
+  and cache them). Re-check before enabling the key.
+
+## 3. Generated cards
+
+Title, stat, bullet, timeline, section and text cards are drawn locally from the script text with the bundled Noto
+fonts (SIL OFL, `assets/fonts/OFL.txt`). No third-party media. Statements that are predictions, possibilities or
+opinions carry a visible label (PREDICTION / POSSIBILITY / OPINION, or the Hindi equivalent) so viewers can tell them
+from facts.
+
+## How attribution appears
+
+`gather()` fills `author`, `license`, `license_url`, `source_url` (Commons file page) and `provider` on each
+`VisualAsset`, and writes `workdir/credits.json` (one entry per distinct source, generated cards excluded). The
+publish step puts these in the video description (a "Image credits" list: description, author, licence, link).
+Attribution lives in the description, not in the video frames.
+
+## Remaining legal caveats (honest list)
+
+* **Personality / publicity rights.** A free copyright licence does not give permission to use someone's likeness
+  commercially in every country. Documentaries about public figures are editorial use and generally fine, but the
+  images must illustrate the person factually, never imply endorsement, and never be used in a misleading or
+  demeaning way. Commons marks some files with a "personality rights" warning; these are accepted because the use is
+  editorial, which is a judgement call and not legal advice.
+* **Trademarks.** Company names and buildings appear editorially. Logos are excluded automatically when detected but
+  detection is by title/category, so some logo-like images may slip through. Review is by the QA step only.
+* **Licence correctness is the uploader's claim.** Commons occasionally hosts wrongly licensed files. We trust the
+  metadata; removal requests must be honoured promptly (delete the video or swap the image).
+* **Photos of other people in a picture.** Group photos may include people who are not the subject; scoring prefers
+  solo portraits but cannot guarantee it.
+* **Music/voice** are outside this module.
+* **Not legal advice.** The channel owner is responsible for the final use. YouTube's own rules (reused content,
+  inauthentic content, altered or synthetic content disclosure) still apply.

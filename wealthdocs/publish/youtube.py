@@ -1,0 +1,329 @@
+"""Upload a finished video to YouTube with plain `requests` (no Google client library).
+
+Steps: refresh token -> access token, duplicate-day guard, resumable upload (videos.insert),
+then best-effort thumbnail and captions, then a short wait for processing.
+Secrets are read through cfg.secret and never put in logs or exception messages.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+import os
+import time
+import uuid
+from typing import Any, Dict, Optional
+from zoneinfo import ZoneInfo
+
+import requests
+
+from .metadata import MARKER
+
+log = logging.getLogger("wealthdocs.youtube")
+
+TOKEN_URL = "https://oauth2.googleapis.com/token"
+API = "https://www.googleapis.com/youtube/v3"
+UPLOAD_API = "https://www.googleapis.com/upload/youtube/v3"
+USER_AGENT = "wealthdocs/1.0 (YouTube documentary bot)"
+CHUNK = 8 * 1024 * 1024  # must be a multiple of 256 KiB
+TIMEOUT = 60
+MAX_RETRIES = 8
+
+
+class UploadError(RuntimeError):
+    """Upload failed. Messages never contain secrets."""
+
+
+def _sleep(seconds: float) -> None:  # separate function so tests can skip waiting
+    time.sleep(seconds)
+
+
+def _request(method: str, url: str, **kwargs) -> requests.Response:
+    headers = dict(kwargs.pop("headers", {}) or {})
+    headers.setdefault("User-Agent", USER_AGENT)
+    kwargs.setdefault("timeout", TIMEOUT)
+    return requests.request(method, url, headers=headers, **kwargs)
+
+
+def _error_reason(resp) -> str:
+    """Short, secret-free description of an API error response."""
+    try:
+        err = resp.json().get("error")
+        if isinstance(err, dict):
+            reasons = ",".join(str(e.get("reason", "")) for e in err.get("errors", []) if isinstance(e, dict))
+            return f"{err.get('code', resp.status_code)} {err.get('status', '')} {reasons}".strip()
+        if err:
+            return f"{resp.status_code} {err}"
+    except Exception:
+        pass
+    return str(resp.status_code)
+
+
+def refresh_access_token(cfg) -> str:
+    cid = cfg.secret("YOUTUBE_CLIENT_ID")
+    csec = cfg.secret("YOUTUBE_CLIENT_SECRET")
+    rtok = cfg.secret("YOUTUBE_REFRESH_TOKEN")
+    missing = [n for n, v in (("YOUTUBE_CLIENT_ID", cid), ("YOUTUBE_CLIENT_SECRET", csec),
+                              ("YOUTUBE_REFRESH_TOKEN", rtok)) if not v]
+    if missing:
+        raise UploadError("Missing GitHub Secrets: " + ", ".join(missing))
+    last = "no response"
+    for attempt in range(4):
+        try:
+            resp = _request("POST", TOKEN_URL, data={
+                "client_id": cid, "client_secret": csec,
+                "refresh_token": rtok, "grant_type": "refresh_token"})
+        except requests.RequestException as exc:
+            last = type(exc).__name__
+            _sleep(2 ** attempt)
+            continue
+        if resp.status_code == 200:
+            token = resp.json().get("access_token")
+            if token:
+                return token
+            raise UploadError("Google returned no access token.")
+        reason = _error_reason(resp)
+        if resp.status_code in (400, 401):
+            hint = ("The refresh token was rejected. If the OAuth app is in 'Testing' status the token "
+                    "expires after 7 days; publish the app ('In production') and run "
+                    "scripts/youtube_auth.py again. See docs/SETUP.md.")
+            raise UploadError(f"Token refresh failed ({reason}). {hint}")
+        last = reason
+        _sleep(2 ** attempt)
+    raise UploadError(f"Token refresh failed ({last}).")
+
+
+def _auth(token: str) -> Dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _channel_day(cfg, when: dt.datetime) -> dt.date:
+    return when.astimezone(ZoneInfo(cfg.get("channel.timezone", "Asia/Kolkata"))).date()
+
+
+def _parse_time(value: str) -> Optional[dt.datetime]:
+    try:
+        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)
+
+
+def already_uploaded_today(cfg, token: str, now: Optional[dt.datetime] = None) -> Optional[str]:
+    """Return the id of a video this tool already uploaded today (channel timezone), else None.
+
+    Independent of data/history.json: asks YouTube for the channel's latest uploads.
+    Costs 2 quota units (channels.list + playlistItems.list).
+    """
+    now = now or dt.datetime.now(dt.timezone.utc)
+    today = _channel_day(cfg, now)
+    resp = _request("GET", f"{API}/channels", headers=_auth(token),
+                    params={"part": "contentDetails", "mine": "true"})
+    if resp.status_code != 200:
+        raise UploadError(f"Could not read the channel ({_error_reason(resp)}); not uploading to be safe.")
+    items = resp.json().get("items") or []
+    if not items:
+        raise UploadError("No YouTube channel found for this Google account; not uploading.")
+    uploads = items[0]["contentDetails"]["relatedPlaylists"]["uploads"]
+    resp = _request("GET", f"{API}/playlistItems", headers=_auth(token),
+                    params={"part": "snippet", "playlistId": uploads, "maxResults": 15})
+    if resp.status_code != 200:
+        raise UploadError(f"Could not list recent uploads ({_error_reason(resp)}); not uploading to be safe.")
+    for item in resp.json().get("items", []):
+        snip = item.get("snippet", {})
+        if MARKER not in (snip.get("description") or ""):
+            continue
+        published = _parse_time(snip.get("publishedAt", ""))
+        if published and _channel_day(cfg, published) == today:
+            return (snip.get("resourceId") or {}).get("videoId") or "unknown"
+    return None
+
+
+def _video_body(meta: Dict[str, Any]) -> Dict[str, Any]:
+    snippet = {
+        "title": meta["title"],
+        "description": meta["description"],
+        "tags": meta.get("tags", []),
+        "categoryId": str(meta.get("category_id", "27")),
+        "defaultLanguage": meta.get("language", "en"),
+        "defaultAudioLanguage": meta.get("language", "en"),
+    }
+    status = {
+        "privacyStatus": meta.get("privacy", "public"),
+        "selfDeclaredMadeForKids": bool(meta.get("made_for_kids", False)),
+        "containsSyntheticMedia": bool(meta.get("contains_synthetic_media", True)),
+        "embeddable": True,
+        "license": "youtube",
+    }
+    return {"snippet": snippet, "status": status}
+
+
+def _start_session(token: str, meta: Dict[str, Any], size: int) -> str:
+    headers = _auth(token)
+    headers.update({
+        "Content-Type": "application/json; charset=UTF-8",
+        "X-Upload-Content-Length": str(size),
+        "X-Upload-Content-Type": "video/mp4",
+    })
+    for attempt in range(4):
+        try:
+            resp = _request("POST", f"{UPLOAD_API}/videos", headers=headers,
+                            params={"uploadType": "resumable", "part": "snippet,status"},
+                            data=json.dumps(_video_body(meta)).encode("utf-8"))
+        except requests.RequestException as exc:
+            log.warning("Could not start upload session (%s); retrying", type(exc).__name__)
+            _sleep(2 ** attempt)
+            continue
+        if resp.status_code == 200 and resp.headers.get("Location"):
+            return resp.headers["Location"]
+        if resp.status_code >= 500:
+            _sleep(2 ** attempt)
+            continue
+        raise UploadError(f"YouTube refused the upload ({_error_reason(resp)}).")
+    raise UploadError("Could not start the upload session.")
+
+
+def _next_offset(session: str, size: int) -> Optional[int]:
+    """Ask YouTube how many bytes it has. Returns the offset, or None if the upload is already complete."""
+    resp = _request("PUT", session, headers={"Content-Range": f"bytes */{size}", "Content-Length": "0"})
+    if resp.status_code in (200, 201):
+        return None
+    if resp.status_code == 308:
+        rng = resp.headers.get("Range", "")
+        if rng.startswith("bytes=0-"):
+            return int(rng.split("-")[1]) + 1
+        return 0
+    raise UploadError(f"Could not resume the upload ({_error_reason(resp)}).")
+
+
+def _resumable_upload(token: str, meta: Dict[str, Any], path: str) -> Dict[str, Any]:
+    size = os.path.getsize(path)
+    if size <= 0:
+        raise UploadError("The video file is empty.")
+    session = _start_session(token, meta, size)
+    offset = 0
+    failures = 0
+    with open(path, "rb") as fh:
+        while True:
+            fh.seek(offset)
+            data = fh.read(CHUNK)
+            end = offset + len(data) - 1
+            headers = {"Content-Range": f"bytes {offset}-{end}/{size}", "Content-Type": "video/mp4"}
+            try:
+                resp = _request("PUT", session, headers=headers, data=data, timeout=300)
+                status = resp.status_code
+            except requests.RequestException as exc:
+                log.warning("Upload chunk failed (%s); will resume", type(exc).__name__)
+                resp, status = None, 0
+            if status in (200, 201):
+                return resp.json()
+            if status == 308:
+                rng = resp.headers.get("Range", "")
+                offset = int(rng.split("-")[1]) + 1 if rng.startswith("bytes=0-") else 0
+                failures = 0
+                continue
+            if status == 0 or status >= 500:
+                failures += 1
+                if failures > MAX_RETRIES:
+                    raise UploadError("Upload kept failing; giving up (nothing was published).")
+                _sleep(min(2 ** failures, 60))
+                try:
+                    resumed = _next_offset(session, size)
+                except (requests.RequestException, UploadError) as exc:
+                    log.warning("Resume check failed (%s)", type(exc).__name__)
+                    continue
+                if resumed is None:
+                    # Finished on YouTube's side but we missed the reply: look it up by guard.
+                    raise UploadError("Upload finished but the reply was lost; check the channel before retrying.")
+                offset = resumed
+                continue
+            raise UploadError(f"Upload failed ({_error_reason(resp)}).")
+
+
+def _set_thumbnail(token: str, video_id: str, path: str) -> None:
+    with open(path, "rb") as fh:
+        data = fh.read()
+    resp = _request("POST", f"{UPLOAD_API}/thumbnails/set", headers={**_auth(token), "Content-Type": "image/jpeg"},
+                    params={"videoId": video_id, "uploadType": "media"}, data=data)
+    if resp.status_code != 200:
+        raise UploadError(f"thumbnails.set failed ({_error_reason(resp)})")
+
+
+def _insert_captions(token: str, video_id: str, path: str, language: str, title: str) -> None:
+    with open(path, "rb") as fh:
+        srt = fh.read()
+    boundary = "wd" + uuid.uuid4().hex
+    snippet = json.dumps({"snippet": {"videoId": video_id, "language": language,
+                                      "name": {"hi": "Hindi"}.get(language, "English"), "isDraft": False}})
+    body = (
+        f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{snippet}\r\n"
+        f"--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n"
+    ).encode("utf-8") + srt + f"\r\n--{boundary}--\r\n".encode("utf-8")
+    resp = _request("POST", f"{UPLOAD_API}/captions", headers={
+        **_auth(token), "Content-Type": f"multipart/related; boundary={boundary}"},
+        params={"part": "snippet", "uploadType": "multipart"}, data=body)
+    if resp.status_code != 200:
+        raise UploadError(f"captions.insert failed ({_error_reason(resp)})")
+
+
+def _wait_processing(token: str, video_id: str, polls: int = 6, delay: float = 10.0) -> str:
+    state = "unknown"
+    for _ in range(polls):
+        try:
+            resp = _request("GET", f"{API}/videos", headers=_auth(token),
+                            params={"part": "status,processingDetails", "id": video_id})
+            items = resp.json().get("items", []) if resp.status_code == 200 else []
+            if items:
+                state = items[0].get("status", {}).get("uploadStatus", "unknown")
+                proc = items[0].get("processingDetails", {}).get("processingStatus", "")
+                if state in ("failed", "rejected"):
+                    log.error("YouTube reports the upload as %s: %s", state,
+                              items[0].get("status", {}).get("failureReason")
+                              or items[0].get("status", {}).get("rejectionReason", ""))
+                    return state
+                if proc in ("succeeded", "failed", "terminated"):
+                    return proc
+        except (requests.RequestException, ValueError) as exc:
+            log.warning("Status check failed (%s)", type(exc).__name__)
+        _sleep(delay)
+    return state
+
+
+def upload(cfg, meta: dict, result) -> dict:
+    if cfg.mock:
+        log.info("Mock mode: not uploading.")
+        return {"video_id": "MOCKVIDEO01", "url": "https://www.youtube.com/watch?v=MOCKVIDEO01"}
+
+    token = refresh_access_token(cfg)
+    existing = already_uploaded_today(cfg, token)
+    if existing:
+        raise UploadError(f"A video was already uploaded today by this tool ({existing}); refusing a second one.")
+
+    if meta.get("privacy") == "private":
+        log.warning("Privacy is 'private': the video will not be visible to the public.")
+    created = _resumable_upload(token, meta, result.path)
+    video_id = created.get("id")
+    if not video_id:
+        raise UploadError("Upload finished but YouTube returned no video id.")
+    url = f"https://www.youtube.com/watch?v={video_id}"
+    log.info("Uploaded %s", url)
+
+    # Best effort from here on: the video is already live, so nothing below may fail the run.
+    thumb = meta.get("thumbnail_path") or getattr(result, "thumbnail_path", "")
+    if thumb and os.path.exists(thumb):
+        try:
+            _set_thumbnail(token, video_id, thumb)
+        except Exception as exc:
+            log.warning("Thumbnail not set (%s). Custom thumbnails need a verified channel.", exc)
+    srt = meta.get("srt_path") or getattr(result, "srt_path", "")
+    if srt and os.path.exists(srt):
+        try:
+            _insert_captions(token, video_id, srt, meta.get("language", "en"), meta.get("title", ""))
+        except Exception as exc:
+            log.warning("Captions not added (%s)", exc)
+    try:
+        state = _wait_processing(token, video_id)
+        log.info("Processing state: %s", state)
+    except Exception as exc:
+        log.warning("Could not check processing (%s)", type(exc).__name__)
+    return {"video_id": video_id, "url": url}

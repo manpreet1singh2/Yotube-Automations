@@ -1,0 +1,6 @@
+Write the YouTube metadata in {{LANGUAGE_NAME}} for this {{KIND}} video about {{SUBJECT}}, based only on this narration summary. No clickbait promises, no guarantees of wealth.
+Return JSON: {"title": "<=90 characters, specific and honest", "description": "2-3 sentence opening paragraph", "tags": ["8-12 short tags"], "thumbnail_text": "2-5 words"}
+{{LANGUAGE_RULES}}
+
+NARRATION (first words of each segment):
+{{DIGEST}}
