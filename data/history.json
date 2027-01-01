@@ -52,7 +52,7 @@
       "date": "2027-01-02",
       "published": false,
       "failed": true,
-      "reason": "No subject could be turned into a video: Electric vehicles and market competition: Script failed review: disclaimer_present: opportunity video needs a short spoken 'not financial advice' line; unsupported_claims: segment 28: \"साल दो हज़ार छब्बीस तक बैटरी और उससे जुड़ा पैसों का प्रवाह एक निवेश योग्य एसेट क्लास बन चुका है।\" (Source S11 states that the amount of batteries and their associated operational money flow became an investible asset class by 2026, but does not mention the ye) || segment 32",
+      "reason": "No subject could be turned into a video: Defence, drones and the space economy: Could not fit the script to 8-10 minutes (got 613s).; Semiconductors and chip manufacturing: Script failed review: required_sections: missing section 'conclusion'; last segment is not the conclusion; unsupported_claims: segment 27: \"सीएनबीसी की रिपोर्ट के अनुसार, दिसंबर दो हज़ार छब्बीस तक, ओरेकल ने ओपनएआई के कस्टम जलापीनो चिप्स खरीदने के लिए ब्रॉडकॉम से पंद्रह दशमलव सात बिलियन अमेरिकी डॉलर तक का कर्ज लेने की व्यवस्था",
       "attempts": [
         {
           "slug": "opportunity-renewable-energy-investments",
@@ -89,11 +89,29 @@
           "subject": "Tariffs and shifting global trade",
           "reason": "Script failed review: llm_logical_flow: segment 23: abruptly introduces ONDC and e-commerce seller integration, which has no logical connection to the preceding discussion on tariffs, copper, or global trade agreements.; segment 30: abruptly shifts to gold smuggling in Africa, breaking the flow from trade theory to practical market impacts.; llm_no_filler: segment 31: contains empty standard disclaimer phrases (\"यह सामान्य जानकारी है, निजी वित्तीय सलाह नहीं है...\") which violate the anti-filler rule.",
           "at": "2027-01-01T21:35:38+00:00"
+        },
+        {
+          "slug": "opportunity-defence-drones-and-the-space-economy",
+          "subject": "Defence, drones and the space economy",
+          "reason": "Could not fit the script to 8-10 minutes (got 613s).",
+          "at": "2027-01-01T22:32:25+00:00"
+        },
+        {
+          "slug": "opportunity-semiconductors-and-chip-manufacturing",
+          "subject": "Semiconductors and chip manufacturing",
+          "reason": "Script failed review: required_sections: missing section 'conclusion'; last segment is not the conclusion; unsupported_claims: segment 27: \"सीएनबीसी की रिपोर्ट के अनुसार, दिसंबर दो हज़ार छब्बीस तक, ओरेकल ने ओपनएआई के कस्टम जलापीनो चिप्स खरीदने के लिए ब्रॉडकॉम से पंद्रह दशमलव सात बिलियन अमेरिकी डॉलर तक का कर्ज लेने की व्यवस्था की, जिन्हें वे बाद में ओपनएआई को पट्टे पर देंगे।\" (According to CNBC source S3, Oracle reported no outstanding borrowings under the agreement as of Nov. 30, 2026, but the source does not state that Oracle comple) || segment 37: \"दिसंबर दो हज़ार छब्बीस में अमेरिकी कांग्रेस द्वारा चीन और अन्य विरोधियों को सेमीकंडक्टर चिप विनिर्माण उपकरण की बिक्री को प्रतिबंधित करने के लिए निर्यात नियंत्रण आधुनिकीकरण अधिनियम सर्वसम्मति से पारित किया गया था।\" (Source S6 states that the Export Controls Modernization Act was passed unanimously by Congress, but does not explicitly state the month as December 2026 for its); llm_no_filler: segment 1: आइए देखें कि इस वैश्विक अवसर के पीछे की पूरी प्रक्रिया और तकनीक क्या है। (introductory channel filler)",
+          "at": "2027-01-01T22:35:04+00:00"
+        },
+        {
+          "slug": "opportunity-infrastructure-and-construction",
+          "subject": "Infrastructure and construction",
+          "reason": "Script failed review: predictions_are_hedged: segment 12: prediction stated without hedging words; unsupported_claims: segment 12: \"विकिपीडिया के अनुसार, सड़क निर्माण की रफ़्तार साल दो हज़ार बीस में छतीस किलोमीटर प्रतिदिन थी।\" (Source S12 states that the highway construction pace post 2019 was 36 km per day in 2020, but it does not attribute this specific figure to Wikipedia.) || segment 12: \"इसके बाद, विकिपीडिया के अनुसार, नितिन गडकरी का लक्ष्य साल दो हज़ार बाइस से दो हज़ार तेरह के दौरान इस गति को अड़सठ किलोमीटर प्रतिदिन तक ले जाने का था और इसके लिए पच्चीस हजार किलोमीटर का लक्ष्य रखा गया था।\" (Source S12 states the timeframe as 2022-23 (two thousand twenty-two to twenty-three), not two thousand twenty-two to two thousand thirteen.)",
+          "at": "2027-01-01T22:38:07+00:00"
         }
       ],
       "kind": "opportunity",
       "language": "hi",
-      "updated": "2027-01-01T21:35:38+00:00"
+      "updated": "2027-01-01T22:38:07+00:00"
     }
   }
 }
