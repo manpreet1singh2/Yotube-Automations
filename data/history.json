@@ -52,7 +52,7 @@
       "date": "2027-01-02",
       "published": false,
       "failed": true,
-      "reason": "No subject could be turned into a video: Renewable Energy Investments: Script failed review: claims_have_valid_sources: segment 34: fact without source_ids; predictions_are_hedged: segment 18: prediction stated without hedging words; disclaimer_present: opportunity video needs a short spoken 'not financial advice' line; unsupported_claims: segment 15: \"विकिपीडिया यह भी दर्ज करता है कि दो हज़ार चौबीस तक ग्रिड इस्तेमाल के लिए सबसे आम तकनीक लिथियम-आयन बैटरियां बन चुकी थीं।\" (स्रोत S13 के अनुसार लिथ",
+      "reason": "No subject could be turned into a video: Electric vehicles and market competition: Script failed review: disclaimer_present: opportunity video needs a short spoken 'not financial advice' line; unsupported_claims: segment 28: \"साल दो हज़ार छब्बीस तक बैटरी और उससे जुड़ा पैसों का प्रवाह एक निवेश योग्य एसेट क्लास बन चुका है।\" (Source S11 states that the amount of batteries and their associated operational money flow became an investible asset class by 2026, but does not mention the ye) || segment 32",
       "attempts": [
         {
           "slug": "opportunity-renewable-energy-investments",
@@ -71,11 +71,29 @@
           "subject": "AI tools and automation for business",
           "reason": "Final script failed review: llm_logical_flow",
           "at": "2027-01-01T20:31:37+00:00"
+        },
+        {
+          "slug": "opportunity-electric-vehicles-and-market-competition",
+          "subject": "Electric vehicles and market competition",
+          "reason": "Script failed review: disclaimer_present: opportunity video needs a short spoken 'not financial advice' line; unsupported_claims: segment 28: \"साल दो हज़ार छब्बीस तक बैटरी और उससे जुड़ा पैसों का प्रवाह एक निवेश योग्य एसेट क्लास बन चुका है।\" (Source S11 states that the amount of batteries and their associated operational money flow became an investible asset class by 2026, but does not mention the ye) || segment 32: \"विकिपीडिया के अनुसार, साल दो हज़ार पच्चीस के मध्य तक चीन की कुल ऊर्जा भंडारण क्षमता एक सौ छह दशमलव नौ गीगावॉट और दो सौ चालीस दशमलव तीन गीगावॉट-अवर तक पहुँच गई, जबकि उसी साल अमेरिका ने सतहत्तर दशमलव छह गीगावॉट-अवर क्षमता स्थापित की और सत्तर गीगावॉट की घरेलू उत्पादन क्षमता हासिल की।\" (Source S11 states that as of May 2025, China's cumulative BESS installations were 106.9 GW and 240.3 GWh (not 'mid-2025' for those exact figures together), and ); llm_logical_flow: segment 23: abruptly pivots to industrial forklifts and warehouse robots after discussing global passenger car markets and BYD's car shipping fleet, disrupting the narrative arc.; segment 31: introduces battery storage safety incidents right before the concluding summary, which feels tacked on rather than integrated logically.; segment 32: tacks on raw grid capacity statistics for China and the US at the very end after the video has already moved into summary and lessons in segments 29 and 30.",
+          "at": "2027-01-01T21:29:09+00:00"
+        },
+        {
+          "slug": "opportunity-startups-and-venture-capital",
+          "subject": "Startups and venture capital",
+          "reason": "Script failed review: claims_have_valid_sources: segment 28: fact without source_ids; segment 29: fact without source_ids; disclaimer_present: opportunity video needs a short spoken 'not financial advice' line; unsupported_claims: segment 25: \"कैरेक्टर एआई को उन परिवारों के मुकदमों का सामना करना पड़ा।\" (Source S10 makes no mention of Character AI or lawsuits from families.) || segment 27: \"ऐसी स्थितियाँ निवेशकों की पूंजी को खतरे में डाल सकती हैं।\" (Source S10 does not mention such specific situations putting investor capital at risk in this manner.) || segment 28: \"विकिपीडिया के अनुसार दो हज़ार पच्चीस में शुरुआती चरणों में स्टार्टअप्स को भारी अनिश्चितता और उच्च विफलता दरों का सामना करना पड़ता है।\" (Source S10 states startups face high uncertainty and high rates of failure, but does not specify the year 2025 for this claim.) || segment 29: \"विकिपीडिया के अनुसार वेंचर कैपिटल निवेश में असफलता की दरें बहुत अधिक होती हैं क्योंकि ये कंपनियाँ अत्यधिक अनिश्चितता के दौर से गुजरती हैं। इसलिए इस क्षेत्र में पूंजी लगाने से पहले हर पहलू की गहराई से जाँच जरूरी है।\" (Source S10 states VC investments have high failure rates because startups face high uncertainty, but it does not instruct that a thorough investigation of every); llm_logical_flow: segment 13: mixes a statistic about US venture-funded companies and GDP with a survey of Indian founders from IncFerty without a logical bridge, creating a jarring jump.; segment 14 and 15: abrupt mention of 'Minus Zero' and 'Shuttle' with a source 'Minute' which is not properly contextualized, leading to an incoherent narrative jump.; segment 25: mentions Character AI facing lawsuits without stating the year or the source publisher properly in text, creating an isolated factual fragment.; llm_usefulness: segment 20: repeats the exact same lesson about serial entrepreneurs learning from past mistakes already covered in segment 18 without adding new information.; segment 21: repeats Nitin Nair's point about profitability vs future promises already stated in segment 18.; segment 29: repeats the exact high-failure-rate risk of venture capital already stated in segment 0 and segment 28.; llm_no_filler: segment 27: states 'Such situations can put investors' capital at risk' which is a vague and filler-like truism given the context of high failure rates.; segment 31: contains generic filler phrases like 'बाज़ार की इन अनिश्चितताओं को समझकर ही...' and 'सूझबूझ और सावधानी ही... सबसे बड़ा हथियार है' which add no new factual instruction.",
+          "at": "2027-01-01T21:32:16+00:00"
+        },
+        {
+          "slug": "opportunity-tariffs-and-shifting-global-trade",
+          "subject": "Tariffs and shifting global trade",
+          "reason": "Script failed review: llm_logical_flow: segment 23: abruptly introduces ONDC and e-commerce seller integration, which has no logical connection to the preceding discussion on tariffs, copper, or global trade agreements.; segment 30: abruptly shifts to gold smuggling in Africa, breaking the flow from trade theory to practical market impacts.; llm_no_filler: segment 31: contains empty standard disclaimer phrases (\"यह सामान्य जानकारी है, निजी वित्तीय सलाह नहीं है...\") which violate the anti-filler rule.",
+          "at": "2027-01-01T21:35:38+00:00"
         }
       ],
       "kind": "opportunity",
       "language": "hi",
-      "updated": "2027-01-01T20:31:37+00:00"
+      "updated": "2027-01-01T21:35:38+00:00"
     }
   }
 }
