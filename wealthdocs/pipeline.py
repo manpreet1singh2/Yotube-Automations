@@ -11,12 +11,13 @@ from pathlib import Path
 from typing import List, Optional
 from zoneinfo import ZoneInfo
 
-from . import audio, video, visuals, writing
+from . import audio, reserve, video, visuals, writing
 from .config import Config
 from .history import History
 from .llm import LLMError, get_llm
 from .models import Check, QAReport
-from .publish import metadata, youtube
+from .publish import metadata, proof, youtube
+from .redact import mask_values, scrub
 from .research import NoTopic, SourcesDown, build_pack, fetch_news, select_topic
 
 log = logging.getLogger("wealthdocs")
@@ -37,6 +38,10 @@ class AlreadyPublished(NotPublished):
 
 class Stopped(NotPublished):
     """The whole API is out of quota or overloaded. Not a subject problem: a later scheduled run may succeed."""
+
+
+class FinalChecksFailed(NotPublished):
+    """The finished video failed a blocking check. For a reserve script that is the script's own fault."""
 
 
 class TopicRejected(Exception):
@@ -68,7 +73,8 @@ def today(cfg: Config) -> dt.date:
 
 def _save(workdir: Path, name: str, obj) -> None:
     data = obj.to_dict() if hasattr(obj, "to_dict") else obj
-    (workdir / name).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    text = mask_values(json.dumps(data, ensure_ascii=False, indent=2))  # work files become public artifacts
+    (workdir / name).write_text(text, encoding="utf-8")
 
 
 def _review(cfg: Config, llm, script, pack) -> QAReport:
@@ -83,6 +89,11 @@ def _review(cfg: Config, llm, script, pack) -> QAReport:
 # ---- history helpers ------------------------------------------------------------------------------
 def _now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _att(slug: str, subject: str, reason: str) -> dict:
+    """One attempt record; the reason is scrubbed because it ends up in public files."""
+    return {"slug": slug, "subject": subject, "reason": scrub(str(reason)), "at": _now_iso()}
 
 
 def _prior_attempts(history: History, date: dt.date) -> List[dict]:
@@ -105,9 +116,14 @@ def record_failure(cfg: Config, date: dt.date, reason: str, attempts: List[dict]
             return
         previous = _prior_attempts(history, date)
         seen = {(a.get("slug"), a.get("reason")) for a in previous}
-        merged = previous + [a for a in attempts if (a.get("slug"), a.get("reason")) not in seen]
-        history.record(date, {"date": date.isoformat(), "published": False, "failed": True,
-                              "reason": reason[:500], "attempts": merged, "kind": kind or "",
+        clean = [dict(a, reason=scrub(str(a.get("reason", "")))) for a in attempts]
+        merged = previous + [a for a in clean if (a.get("slug"), a.get("reason")) not in seen]
+        try:
+            runs = int((history.entries.get(date.isoformat()) or {}).get("failed_runs") or 0)
+        except (TypeError, ValueError):
+            runs = 0
+        history.record(date, {"date": date.isoformat(), "published": False, "failed": True, "failed_runs": runs + 1,
+                              "reason": scrub(reason)[:500], "attempts": merged, "kind": kind or "",
                               "language": language or "", "updated": _now_iso()})
         history.save()
     except Exception as exc:  # noqa: BLE001
@@ -123,21 +139,91 @@ def _reconcile(cfg: Config, history: History, date: dt.date) -> Optional[dict]:
     except Exception as exc:  # noqa: BLE001
         log.warning("Could not check YouTube for today's video (%s); continuing.", type(exc).__name__)
         return None
-    return _record_found(history, date, found) if found else None
+    return _record_found(history, date, found, cfg) if found else None
 
 
-def _record_found(history: History, date: dt.date, found: dict) -> dict:
+def _record_found(history: History, date: dt.date, found: dict, cfg: Optional[Config] = None,
+                  topic=None, script=None, reserve_res=None) -> dict:
+    """Record a video that YouTube already has. Matches it to a stored spare (or to the topic and script in hand) by
+    title, so its subject counts as used and a consumed spare is not published again later."""
+    title = found.get("title", "")
     outcome = {"date": date.isoformat(), "kind": history.plan_kind(date), "language": history.plan_language(date),
-               "slug": "", "subject": "", "title": found.get("title", ""), "published": True,
+               "slug": "", "subject": "", "title": title, "published": True,
                "video_id": found["video_id"], "url": found.get("url") or "https://www.youtube.com/watch?v=" + found["video_id"],
                "reconciled": True}
+    spare = None
+    try:
+        if topic is not None and script is not None and title and title.strip() == (script.title or "").strip():
+            outcome.update(slug=topic.slug, subject=topic.subject, kind=topic.kind, language=script.language)
+            spare = reserve_res
+            if spare is not None:
+                outcome["from_reserve"] = True
+        elif cfg is not None:
+            spare = reserve.find_by_title(cfg, title)
+            if spare is not None:
+                outcome.update(slug=spare.slug, subject=spare.subject, kind=spare.script.topic.kind,
+                               language=spare.language, from_reserve=True)
+        if spare is not None:
+            reserve.consume(spare, "already on YouTube")
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not match the video on YouTube to a spare script (%s)", type(exc).__name__)
     log.warning("YouTube already has today's video (%s) but history did not; recording it.", found["video_id"])
     history.record(date, outcome)
-    history.save()
+    try:
+        history.save()
+    except Exception as exc:  # noqa: BLE001  the video is live; a later run repairs history
+        log.error("Video %s is live but history could not be saved (%s).", found["video_id"], type(exc).__name__)
     return outcome
 
 
 # ---- the part that may be retried with another subject ------------------------------------------
+def measured_seconds(cfg: Config, clips) -> float:
+    """Length of the finished video as the audio decides it: the voice clips plus the intro and outro."""
+    pad = cfg.get("duration.intro_seconds", 3.0) + cfg.get("duration.outro_seconds", 4.0)
+    return float(sum(c.duration for c in clips) + pad)
+
+
+def _voice_fit(cfg: Config, llm, script, pack, workdir: Path, margin: float = 8.0, prereviewed: bool = False):
+    """Voice that fits 8-10 minutes, then the final review of the script that will be published.
+
+    The real audio length decides whether the script must grow or shrink. Raises TopicRejected when it cannot fit
+    or the fitted script fails review. Returns (script, clips, review).
+
+    `margin`: seconds kept inside the window while fitting (spares use a wider one; the last check then asks half of it).
+    `prereviewed`: the script is a stored spare that already passed the full review. If the fit loop did not rewrite it,
+    only the deterministic checks run again (no AI call at all); a rewritten script gets the full review.
+    """
+    lo, hi = cfg.get("duration.min", 480), cfg.get("duration.max", 600)
+    tolerance = 2.0 if margin <= 8.0 else margin / 2.0
+    clips = audio.synthesize(cfg, script, workdir / "audio")
+    rewritten = False
+    for _ in range(cfg.get("duration.max_fit_rounds", 3)):
+        total = measured_seconds(cfg, clips)
+        if lo + margin <= total <= hi - margin:
+            break
+        log.info("Video would be %.0fs; rewriting to fit %s-%ss", total, lo, hi)
+        script = writing.fit_duration(cfg, llm, script, pack, total)
+        rewritten = True
+        clips = audio.synthesize(cfg, script, workdir / "audio")
+    total = measured_seconds(cfg, clips)
+    if not (lo + tolerance <= total <= hi - tolerance):
+        raise TopicRejected(f"Could not fit the script to 8-10 minutes (got {total:.0f}s).")
+    # The fitted script is what gets published, so it is the one that must pass review.
+    if prereviewed and not rewritten:
+        review = QAReport(checks=writing.checks.all_deterministic(
+            cfg, script, pack, evergreen=writing.checks.is_evergreen(script)))
+        for check in review.checks:
+            if check.name == "word_count_for_8_to_10_minutes":
+                check.blocking = False
+    else:
+        review = _review(cfg, llm, script, pack)
+    _save(workdir, "script.json", script)
+    if not review.passed:
+        _save(workdir, "qa.json", QAReport().extend(review.checks))
+        raise TopicRejected("Final script failed review: " + "; ".join(c.name for c in review.failures()))
+    return script, clips, review
+
+
 def _prepare(cfg: Config, llm, topic, workdir: Path):
     """Research pack -> reviewed script -> voice that fits 8-10 minutes -> final review.
 
@@ -162,28 +248,8 @@ def _prepare(cfg: Config, llm, topic, workdir: Path):
             _save(workdir, "qa.json", review)
             raise TopicRejected("Script failed review: " + "; ".join(f"{c.name}: {c.detail}" for c in review.failures()))
 
-        # Voice. The real audio length decides whether the script must grow or shrink.
-        lo, hi = cfg.get("duration.min", 480), cfg.get("duration.max", 600)
-        pad = cfg.get("duration.intro_seconds", 3.0) + cfg.get("duration.outro_seconds", 4.0)
-        margin = 8.0
-        clips = audio.synthesize(cfg, script, workdir / "audio")
-        for _ in range(cfg.get("duration.max_fit_rounds", 3)):
-            total = sum(c.duration for c in clips) + pad
-            if lo + margin <= total <= hi - margin:
-                break
-            log.info("Video would be %.0fs; rewriting to fit %s-%ss", total, lo, hi)
-            script = writing.fit_duration(cfg, llm, script, pack, total)
-            clips = audio.synthesize(cfg, script, workdir / "audio")
-        total = sum(c.duration for c in clips) + pad
-        if not (lo + 2 <= total <= hi - 2):
-            raise TopicRejected(f"Could not fit the script to 8-10 minutes (got {total:.0f}s).")
-        # The fitted script is what gets published, so it is the one that must pass review.
-        review = _review(cfg, llm, script, pack)
-        _save(workdir, "script.json", script)
+        script, clips, review = _voice_fit(cfg, llm, script, pack, workdir)
         report = QAReport().extend(review.checks)
-        if not review.passed:
-            _save(workdir, "qa.json", report)
-            raise TopicRejected("Final script failed review: " + "; ".join(c.name for c in review.failures()))
         return pack, script, clips, report
     except (TopicRejected, Stopped):
         raise
@@ -204,6 +270,7 @@ def _choose_and_prepare(cfg: Config, llm, history: History, date: dt.date, kind:
     excluded: List[str] = []
     for a in attempts:  # rejected earlier the same channel day
         excluded += [x for x in (a.get("slug"), a.get("subject")) if x]
+    excluded += reserve.reserved_keys(cfg)  # subjects held in reserve are never picked for a normal video
     this_run = 0
     while this_run < limit:
         try:
@@ -214,20 +281,20 @@ def _choose_and_prepare(cfg: Config, llm, history: History, date: dt.date, kind:
         except LLMError as exc:
             if api_wide_failure(exc):
                 raise Stopped(f"Gemini is unavailable (quota or outage): {exc}", attempts, workdir) from exc
-            attempts.append({"slug": "", "subject": "", "reason": f"Subject selection failed: {exc}", "at": _now_iso()})
+            attempts.append(_att("", "", f"Subject selection failed: {exc}"))
             break
         except SourcesDown as exc:
             raise Stopped(f"Research sources are unreachable: {exc}", attempts, workdir) from exc
         except NoTopic as exc:
             if kind == "opportunity":  # the news supports no theme today; a documentary still can be made
                 log.warning("No supported opportunity theme today (%s); making a documentary instead", exc)
-                attempts.append({"slug": "", "subject": "", "reason": f"No opportunity theme: {exc}", "at": _now_iso()})
+                attempts.append(_att("", "", f"No opportunity theme: {exc}"))
                 kind = "documentary"
                 continue
-            attempts.append({"slug": "", "subject": "", "reason": f"Subject selection failed: {exc}", "at": _now_iso()})
+            attempts.append(_att("", "", f"Subject selection failed: {exc}"))
             break
         except Exception as exc:  # noqa: BLE001  nothing left to choose from
-            attempts.append({"slug": "", "subject": "", "reason": f"Subject selection failed: {exc}", "at": _now_iso()})
+            attempts.append(_att("", "", f"Subject selection failed: {exc}"))
             break
         this_run += 1
         for stale in ("research.json", "script.json", "qa.json", "metadata.json"):  # never mix subjects
@@ -240,13 +307,13 @@ def _choose_and_prepare(cfg: Config, llm, history: History, date: dt.date, kind:
             pack, script, clips, report = _prepare(cfg, llm, topic, workdir)
             return topic, pack, script, clips, report
         except Stopped as stop:
-            attempts.append({"slug": topic.slug, "subject": topic.subject, "reason": str(stop), "at": _now_iso()})
+            attempts.append(_att(topic.slug, topic.subject, str(stop)))
             _save(workdir, "rejected_topics.json", attempts)
             stop.attempts, stop.workdir = list(attempts), workdir
             raise
         except TopicRejected as rej:
             log.warning("Subject '%s' rejected: %s", topic.subject, rej)
-            attempts.append({"slug": topic.slug, "subject": topic.subject, "reason": str(rej), "at": _now_iso()})
+            attempts.append(_att(topic.slug, topic.subject, str(rej)))
             excluded += [topic.slug, topic.subject]
             _save(workdir, "rejected_topics.json", attempts)
     _save(workdir, "rejected_topics.json", attempts)
@@ -257,7 +324,8 @@ def _choose_and_prepare(cfg: Config, llm, history: History, date: dt.date, kind:
 
 def run(cfg: Config, date: Optional[dt.date] = None, publish: bool = True,
         kind: Optional[str] = None, language: Optional[str] = None,
-        workdir: Optional[Path] = None) -> dict:
+        workdir: Optional[Path] = None, use_reserve: bool = False) -> dict:
+    """`use_reserve`: allowed only in the last slot of the channel day (the workflow decides); see wealthdocs.reserve."""
     auto_date = date is None
     date = date or today(cfg)  # fixed once at the start: a late run never turns into "tomorrow's" retry
     history = History.load(cfg)
@@ -274,7 +342,8 @@ def run(cfg: Config, date: Optional[dt.date] = None, publish: bool = True,
     workdir.mkdir(parents=True, exist_ok=True)
     attempts: List[dict] = _prior_attempts(history, date) if publish else []
     try:
-        return _run(cfg, history, date, auto_date, kind, language, workdir, publish, attempts)
+        return _run(cfg, history, date, auto_date, kind, language, workdir, publish, attempts,
+                    use_reserve=use_reserve and publish)
     except NotPublished as stop:
         stop.workdir = stop.workdir or workdir
         stop.attempts = stop.attempts or attempts
@@ -287,19 +356,48 @@ def run(cfg: Config, date: Optional[dt.date] = None, publish: bool = True,
         raise
 
 
+class _NoLLM:
+    """Stands in for the LLM when it could not be created. A stored spare then still works: its fit loop needs no AI
+    unless the script must be rewritten, and the pre-reviewed deterministic re-check makes no AI call. A spare that
+    needs a rewrite fails with an api-wide LLMError and is kept for another day."""
+    requests_made = 0
+
+    def _fail(self, *args, **kwargs):
+        raise LLMError("The AI is not available right now.", api_wide=True)
+
+    json = text = _fail
+
+
 def _run(cfg: Config, history: History, date: dt.date, auto_date: bool, kind: str, language: str,
-         workdir: Path, publish: bool, attempts: List[dict]) -> dict:
+         workdir: Path, publish: bool, attempts: List[dict], use_reserve: bool = False) -> dict:
+    llm = None
     try:
-        llm = get_llm(cfg)
-    except LLMError as exc:
-        raise Stopped(f"Gemini is not usable: {exc}", attempts, workdir) from exc
+        try:
+            llm = get_llm(cfg)
+        except LLMError as exc:
+            raise Stopped(f"Gemini is not usable: {exc}", attempts, workdir) from exc
+        news = fetch_news(cfg)
+        try:
+            topic, pack, script, clips, report = _choose_and_prepare(
+                cfg, llm, history, date, kind, language, news, workdir, attempts)
+        finally:  # one line in the log saying how much of the free AI budget this run used
+            getattr(llm, "log_summary", lambda *a: None)("LLM requests this run")
+    except NotPublished as stop:
+        # Only "no script could be produced" gets here (selection, research, writing, review, voice fit, or the
+        # AI being unusable). Render, upload and login failures happen later, in _finish, and never use a reserve.
+        if not use_reserve or isinstance(stop, AlreadyPublished):
+            raise
+        return _use_reserve(cfg, date, auto_date, kind, language, workdir, attempts, stop,
+                            llm if llm is not None else _NoLLM())
 
-    news = fetch_news(cfg)
-    topic, pack, script, clips, report = _choose_and_prepare(
-        cfg, llm, history, date, kind, language, news, workdir, attempts)
+    return _finish_guarded(cfg, date, auto_date, topic, pack, script, clips, report, workdir, publish, attempts)
 
+
+def _finish_guarded(cfg, date, auto_date, topic, pack, script, clips, report, workdir, publish, attempts,
+                    reserve_res=None, kind: str = "", language: str = "") -> dict:
     try:
-        return _finish(cfg, date, auto_date, topic, pack, script, clips, report, workdir, publish, attempts)
+        return _finish(cfg, date, auto_date, topic, pack, script, clips, report, workdir, publish, attempts,
+                       reserve_res=reserve_res, planned=(kind, language))
     except NotPublished:
         raise
     except youtube.AlreadyUploaded:
@@ -307,12 +405,78 @@ def _run(cfg: Config, history: History, date: dt.date, auto_date: bool, kind: st
     except Exception as exc:  # noqa: BLE001
         # Remember the subject so the next slot of the same day picks a different one instead of crashing the same way.
         if publish:
-            attempts.append({"slug": topic.slug, "subject": topic.subject, "at": _now_iso(),
-                             "reason": f"{type(exc).__name__} after the script was accepted: {str(exc)[:300]}"})
+            attempts.append(_att(topic.slug, topic.subject,
+                                 f"{type(exc).__name__} after the script was accepted: {str(exc)[:300]}"))
         raise
 
 
-def _finish(cfg, date, auto_date, topic, pack, script, clips, report, workdir, publish, attempts) -> dict:
+MAX_RESERVE_RENDERS = 2
+
+
+def _use_reserve(cfg: Config, date: dt.date, auto_date: bool, kind: str, language: str, workdir: Path,
+                 attempts: List[dict], stop: NotPublished, llm) -> dict:
+    """Last slot, no new script: publish a stored spare instead, re-raising `stop` when none can be used.
+
+    Spares are tried in order (the day's planned language first, then oldest), at most MAX_RESERVE_RENDERS renders.
+    A spare that fails because of the script itself (cannot be fitted, final checks failed) is deleted; one that fails
+    for any other reason (AI unavailable, render crash) is kept. Upload and login errors, "already published",
+    "already uploaded" and "channel day changed" stop everything.
+    """
+    history = History.load(cfg)
+    if history.already_published(date):
+        raise AlreadyPublished(f"A video was already published on {date}; one per day.")
+    spares = reserve.candidates(cfg, history, date, language)
+    if not spares:
+        log.warning("No new script could be made and there is no usable reserve script.")
+        raise stop
+    renders = 0
+    notes: List[str] = []
+    for res in spares:
+        if renders >= MAX_RESERVE_RENDERS:
+            break
+        log.warning("No new script could be made (%s); trying reserve script '%s' (%s).", str(stop)[:200], res.subject, res.language)
+        for stale in ("research.json", "script.json", "qa.json", "metadata.json"):
+            try:
+                (workdir / stale).unlink()
+            except OSError:
+                pass
+        topic = res.script.topic
+        try:
+            _save(workdir, "research.json", res.pack)
+            script, clips, review = _voice_fit(cfg, llm, res.script, res.pack, workdir, prereviewed=True)
+        except TopicRejected as rej:  # the script itself cannot become a good video
+            attempts.append(_att(res.slug, res.subject, f"Reserve script rejected: {rej}"))
+            notes.append(f"'{res.subject}': {rej}")
+            reserve.discard(res, "rejected: " + str(rej)[:200])
+            continue
+        except Exception as exc:  # noqa: BLE001  AI unavailable, voice engine down...: the file stays for another day
+            attempts.append(_att(res.slug, res.subject,
+                                 f"Reserve script could not be voiced: {type(exc).__name__}: {str(exc)[:300]}"))
+            notes.append(f"'{res.subject}': {type(exc).__name__}: {str(exc)[:120]}")
+            continue
+        report = QAReport().extend(review.checks)
+        renders += 1
+        try:
+            return _finish_guarded(cfg, date, auto_date, topic, res.pack, script, clips, report, workdir, True, attempts,
+                                   reserve_res=res, kind=kind, language=language)
+        except FinalChecksFailed as bad:  # the finished video failed a blocking check: the script's own fault
+            notes.append(f"'{res.subject}': {str(bad)[:160]}")
+            reserve.discard(res, "final checks failed")
+            continue
+        except NotPublished:  # already published, channel day changed, ...
+            raise
+        except Exception as exc:  # noqa: BLE001
+            if isinstance(exc, youtube.UploadError) or getattr(exc, "after_upload_started", False):
+                raise
+            if History.load(cfg).already_published(date):
+                raise AlreadyPublished(f"A video was already published on {date}; one per day.") from exc
+            notes.append(f"'{res.subject}': {type(exc).__name__}: {str(exc)[:120]}")  # render crash: file stays
+            continue
+    raise NotPublished(f"{stop} | No reserve script could be used: " + "; ".join(notes), attempts, workdir)
+
+
+def _finish(cfg, date, auto_date, topic, pack, script, clips, report, workdir, publish, attempts,
+            reserve_res=None, planned=("", "")) -> dict:
     lo, hi = cfg.get("duration.min", 480), cfg.get("duration.max", 600)
     # 8-9. Visuals and the finished video.
     assets = visuals.gather(cfg, script, workdir / "visuals")
@@ -331,13 +495,19 @@ def _finish(cfg, date, auto_date, topic, pack, script, clips, report, workdir, p
     if not report.passed:
         why = "Final checks failed: " + "; ".join(f"{c.name}: {c.detail}" for c in report.failures())
         if publish:
-            attempts.append({"slug": topic.slug, "subject": topic.subject, "reason": why[:400], "at": _now_iso()})
-        raise NotPublished(why, attempts, workdir)
+            attempts.append(_att(topic.slug, topic.subject, why[:400]))
+        raise FinalChecksFailed(why, attempts, workdir)
 
     outcome = {"date": date.isoformat(), "kind": topic.kind, "language": script.language,
                "slug": topic.slug, "subject": topic.subject, "title": script.title,
                "duration": round(result.duration, 1), "video": result.path, "published": False,
                "workdir": str(workdir)}
+    if reserve_res is not None:
+        outcome["from_reserve"] = True
+        for name, planned_value, actual in (("planned_kind", planned[0], topic.kind),
+                                            ("planned_language", planned[1], script.language)):
+            if planned_value and planned_value != actual:
+                outcome[name] = planned_value
     if not publish:
         log.info("Dry run complete: %s", result.path)
         return outcome
@@ -354,10 +524,22 @@ def _finish(cfg, date, auto_date, topic, pack, script, clips, report, workdir, p
         uploaded = youtube.upload(cfg, meta, result)
     except youtube.AlreadyUploaded as dup:
         found = {"video_id": dup.video_id, "title": dup.title}
-        done = _record_found(history, date, found)
+        done = _record_found(history, date, found, cfg, topic=topic, script=script, reserve_res=reserve_res)
         done["workdir"] = str(workdir)
         return done
-    outcome.update(published=True, video_id=uploaded["video_id"], url=uploaded["url"])
+    except Exception as exc:  # noqa: BLE001
+        try:
+            exc.after_upload_started = True  # type: ignore[attr-defined]  (tells _use_reserve never to try another spare)
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    try:
+        proof_note = proof.summarize(uploaded.get("facts"), str(meta.get("privacy") or "public"))
+    except Exception as exc:  # noqa: BLE001  the video is live; never fail the run over its proof
+        proof_note = {"checked": False, "note": "proof could not be built (%s)" % type(exc).__name__}
+    outcome.update(published=True, video_id=uploaded["video_id"], url=uploaded["url"], proof=proof_note)
+    if reserve_res is not None:
+        reserve.consume(reserve_res, "published")  # used: never again
     try:
         history.record(date, {k: v for k, v in outcome.items() if k != "workdir"})
         history.save()

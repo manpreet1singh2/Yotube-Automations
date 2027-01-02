@@ -100,6 +100,9 @@ def build_fixture(cfg: Any, pack: ResearchPack) -> Script:
         desc = "%s पर एक शांत, स्रोतों पर आधारित नज़र: क्या दर्ज है, क्या सिर्फ़ राय है, और आम दर्शक क्या सीख सकते हैं। यह सामान्य जानकारी है, वित्तीय सलाह नहीं।" % subject
         tags = ["wealth", "money", "business", subject.lower(), "hindi"]
         thumb = "असली कहानी" if kind == "documentary" else "क्या जानें"
+    tags = [t for t in tags if len(t) <= 30]  # YouTube's tag rule (a long subject is not a tag)
+    if len(tags) < 5:
+        tags.append("finance")
     return Script(topic=topic, language=lang, title=title[:95], description=desc, tags=tags, segments=segs, thumbnail_text=thumb)
 
 

@@ -13,7 +13,7 @@ from .models import Check
 log = logging.getLogger("wealthdocs.check")
 
 REQUIRED_SECRETS = ["GEMINI_API_KEY", "YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN"]
-OPTIONAL_SECRETS = ["PEXELS_API_KEY", "PIXABAY_API_KEY"]
+OPTIONAL_SECRETS = ["PEXELS_API_KEY", "PIXABAY_API_KEY", "OPENVERSE_CLIENT_ID", "OPENVERSE_CLIENT_SECRET"]
 
 
 def _safe(name: str, fn: Callable[[], Check]) -> Check:

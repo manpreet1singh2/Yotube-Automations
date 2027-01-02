@@ -91,24 +91,80 @@ def _repair(text: str) -> str:
 
 
 def extract_json(text: str) -> Any:
-    """Parse JSON from a model reply: tolerates fences, prose around it, trailing commas, truncation."""
+    """Parse JSON from a model reply: tolerates fences, prose before and after it, trailing commas, truncation.
+    When the reply holds several JSON values (a chatty "[1, 2]" note before the real answer), the longest one wins."""
     if not isinstance(text, str) or not text.strip():
         raise ValueError("empty reply")
     body = _strip_fences(text)
     dec = json.JSONDecoder()
-    starts = [i for i, ch in enumerate(body) if ch in "{["][:20]
+    starts = [i for i, ch in enumerate(body) if ch in "{["][:40]
     last_err: Optional[Exception] = None
+    clean = None  # type: Any   # (start, span, value): the longest complete JSON value
     for i in starts:
         try:
-            return dec.raw_decode(body[i:])[0]
+            value, end = dec.raw_decode(body[i:])
         except ValueError as exc:
             last_err = exc
-    for i in starts[:3]:
+            continue
+        if isinstance(value, (dict, list)) and (clean is None or end > clean[1]):
+            clean = (i, end, value)
+    for i in starts[:6]:  # a truncated answer: the earliest start that can be closed wins if it encloses the complete one
+        if clean is not None and i >= clean[0]:
+            break
         try:
-            return json.loads(_repair(body[i:]))
+            repaired = json.loads(_repair(body[i:]))
         except ValueError as exc:
             last_err = exc
+            continue
+        if isinstance(repaired, (dict, list)):
+            return repaired
+    if clean is not None:
+        return clean[2]
     raise ValueError("no valid JSON found" + (": " + str(last_err)[:80] if last_err else ""))
+
+
+class RequestBudget:
+    """Hard ceiling on HTTP requests sent to model APIs in ONE run, shared by every provider, and on the run's wall-clock time
+    (`max_seconds`, measured from creation; 0 = no limit). `limit` 0 means no request ceiling. Reaching either raises an api-wide
+    LLMError, so the run stops cleanly (Stopped) and a later scheduled slot continues with a fresh budget."""
+
+    MIN_TIMEOUT = 10.0
+
+    def __init__(self, limit: int = 0, max_seconds: float = 0.0, clock: Callable[[], float] = time.monotonic):
+        self.limit = int(limit or 0)
+        self.used = 0
+        self.max_seconds = float(max_seconds or 0)
+        self._clock = clock
+        self._start = clock()
+
+    def left(self) -> Optional[int]:
+        return None if not self.limit else max(0, self.limit - self.used)
+
+    def elapsed(self) -> float:
+        return self._clock() - self._start
+
+    def seconds_left(self) -> Optional[float]:
+        return None if not self.max_seconds else max(0.0, self.max_seconds - self.elapsed())
+
+    def timeout_for(self, default: float) -> float:
+        """Timeout for one HTTP request: the usual one, but never past the time budget (and never below 10 seconds)."""
+        left = self.seconds_left()
+        return float(default) if left is None else max(self.MIN_TIMEOUT, min(float(default), left))
+
+    def exhausted(self) -> Optional[str]:
+        """The reason the run may not send another request, or None."""
+        if self.limit and self.used >= self.limit:
+            return "Per-run request ceiling reached (%d requests); stopping so the free daily quota is not exhausted" % self.limit
+        if self.max_seconds and self.elapsed() >= self.max_seconds:
+            return ("Per-run time ceiling reached: the %d-minute time budget is used up; stopping so the run ends cleanly and a later slot retries"
+                    % round(self.max_seconds / 60.0))
+        return None
+
+    def spend(self) -> None:
+        why = self.exhausted()
+        if why:
+            raise LLMError(why, api_wide=True)
+        self.used += 1
 
 
 def _retry_delay(resp: Any, body: Any) -> Optional[float]:
@@ -151,6 +207,7 @@ class GeminiLLM(LLM):
         self._ground = None  # type: Optional[bool]
         self._schema_ok = True
         self.requests_made = 0
+        self.req_budget = RequestBudget(0)  # replaced by get_llm with the run-wide ceiling
         self._cool = {}  # type: Dict[str, float]   # model -> clock time before which it is skipped
         self._think_bad = set()  # type: set  # models that rejected thinkingConfig
         self.debug_dir = Path(getattr(cfg, "root", ".")) / "work" / "debug"
@@ -197,13 +254,17 @@ class GeminiLLM(LLM):
         role = role if role in ("review", "fast") else "text"
         if role in self._chains:
             return self._chains[role]
-        configured = list(self.cfg.get("gemini.%s_models" % role, []) or []) or list(self.cfg.get("gemini.text_models", []) or [])
+        # Only used without llm.*_chain (single-provider mode); with chains configured, the chain is the only authority.
+        configured = list(self.cfg.get("gemini.%s_models" % role, []) or [])
+        if not configured and role != "review":
+            configured = list(self.cfg.get("gemini.text_models", []) or [])
         available = self.discover()
         if available:
             chain = [m for m in configured if m in available]
-            for m in self._fallback_models(available):
-                if m not in chain:
-                    chain.append(m)
+            if role != "review":  # reviewers are an allow-list (they must catch a planted wrong year); never auto-extended
+                for m in self._fallback_models(available):
+                    if m not in chain:
+                        chain.append(m)
             if not chain:
                 raise LLMError("This key cannot use any model with generateContent", api_wide=True)
             if configured and chain[0] != configured[0]:
@@ -248,10 +309,13 @@ class GeminiLLM(LLM):
         delay = 2.0
         last = "unknown error"
         for attempt in range(self.max_retries + 1):
+            if method != "GET":
+                self.req_budget.spend()  # model discovery is not a generation request and does not count
             self._throttle()
-            self.requests_made += 1
+            if method != "GET":
+                self.requests_made += 1  # generation requests only; model discovery is not counted
             try:
-                resp = requests.request(method, url, headers=headers, params=params, json=body, timeout=170)
+                resp = requests.request(method, url, headers=headers, params=params, json=body, timeout=self.req_budget.timeout_for(170))
             except requests.RequestException as exc:
                 last = "network error %s" % type(exc).__name__
                 if isinstance(exc, requests.Timeout) and quick_5xx < 99:
@@ -274,7 +338,7 @@ class GeminiLLM(LLM):
             if status in (429, 500, 502, 503, 504):
                 hint = _retry_delay(resp, payload)
                 daily = status == 429 and ("PerDay" in json.dumps(err) or (hint is not None and hint > 90))
-                limit = self.max_retries if status == 429 else min(self.max_retries, quick_5xx)
+                limit = min(self.max_retries, quick_5xx)  # quick_5xx is 99 only for the last entry of a chain (patient)
                 if grounded and status == 429 and hint is None:
                     limit = 0  # search grounding without quota answers 429 at once; do not wait it out
                 if daily:
@@ -334,7 +398,7 @@ class GeminiLLM(LLM):
 
     def _generate(self, prompt: str, system: Optional[str], role: str, temperature: float,
                   grounded: bool, json_mode: bool, schema: Optional[dict], max_tokens: int = 8192,
-                  only_model: Optional[str] = None) -> str:
+                  only_model: Optional[str] = None, patient: bool = True) -> str:
         use_ground = bool(grounded) and bool(self.cfg.get("gemini.use_search_grounding", True)) and self._ground is not False
         errors = []  # type: List[str]
         specific_only = True
@@ -346,7 +410,9 @@ class GeminiLLM(LLM):
                 order = [m for m in chain if m not in self._dead]
             transient = False
             for idx, model in enumerate(order):
-                last = idx == len(order) - 1
+                # With only_model (ChainLLM) the list has one entry: only the chain's last usable entry is patient; every other
+                # entry gets one retry and then hands over, so an outage costs two requests per model, not six.
+                last = patient if only_model else idx == len(order) - 1
                 try:
                     return self._call_model(model, prompt, system, role, temperature, use_ground, json_mode, schema, max_tokens, last)
                 except _GroundingRefused:
@@ -476,13 +542,14 @@ class GeminiLLM(LLM):
     # -- public API
     def text(self, prompt: str, *, system: Optional[str] = None, role: str = "text",
              grounded: bool = False, temperature: float = 0.4, max_output_tokens: int = 8192,
-             only_model: Optional[str] = None) -> str:
-        return self._generate(prompt, system, role, temperature, grounded, False, None, max_output_tokens, only_model).strip()
+             only_model: Optional[str] = None, patient: bool = True) -> str:
+        return self._generate(prompt, system, role, temperature, grounded, False, None, max_output_tokens, only_model, patient).strip()
 
     def json(self, prompt: str, *, system: Optional[str] = None, schema: Optional[dict] = None,
              role: str = "text", grounded: bool = False, temperature: float = 0.4,
-             max_output_tokens: int = 8192, label: str = "json", only_model: Optional[str] = None) -> Any:
-        raw = self._generate(prompt, system, role, temperature, grounded, True, schema, max_output_tokens, only_model)
+             max_output_tokens: int = 8192, label: str = "json", only_model: Optional[str] = None,
+             patient: bool = True) -> Any:
+        raw = self._generate(prompt, system, role, temperature, grounded, True, schema, max_output_tokens, only_model, patient)
         try:
             return extract_json(raw)
         except ValueError:
@@ -490,7 +557,7 @@ class GeminiLLM(LLM):
             self.save_debug(label + "-invalid-json", prompt, raw, "first reply was not valid JSON")
         again = (prompt + "\n\nYour previous reply was not valid JSON. Reply again with ONLY valid JSON, "
                  "no commentary and no code fences.")
-        raw = self._generate(again, system, role, min(temperature, 0.2), grounded, True, schema, max_output_tokens, only_model)
+        raw = self._generate(again, system, role, min(temperature, 0.2), grounded, True, schema, max_output_tokens, only_model, patient)
         try:
             return extract_json(raw)
         except ValueError as exc:
@@ -498,9 +565,17 @@ class GeminiLLM(LLM):
             raise LLMError("Gemini did not return valid JSON after a retry: %s" % exc, api_wide=False)
 
 
+def _minutes(cfg: Any) -> float:
+    """llm.max_minutes_per_run: wall-clock limit of the run's model calls (default 55, 0 = none)."""
+    value = cfg.get("llm.max_minutes_per_run", 55)
+    return float(55 if value is None else value)
+
+
 def get_llm(cfg: Any) -> LLM:
     """One ordered chain of 'provider:model' entries per role (llm.text_chain / review_chain / fast_chain), across
-    Gemini and, when its two secrets are present, Cloudflare Workers AI. Without chain config: Gemini's own lists."""
+    Gemini and, when its two secrets are present, Cloudflare Workers AI. `llm.max_requests_per_run` is the hard ceiling on
+    HTTP requests for the whole run. Without chain config and with a single provider that has its own legacy model
+    lists (gemini.text_models ...), that provider is used directly."""
     if cfg.mock:
         from .mock import MockLLM
         return MockLLM(cfg)  # type: ignore[return-value]
@@ -513,7 +588,10 @@ def get_llm(cfg: Any) -> LLM:
         have["cloudflare"] = CloudflareLLM(cfg)
     if not have:
         raise LLMError("No LLM provider configured: set GEMINI_API_KEY (and optionally CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID)", api_wide=True)
-    if len(have) == 1 and not cfg.get("llm.text_chain"):
-        return list(have.values())[0]
+    legacy = bool(cfg.get("gemini.text_models") or cfg.get("cloudflare.text_models"))
+    if len(have) == 1 and not cfg.get("llm.text_chain") and legacy:
+        only = list(have.values())[0]
+        only.req_budget = RequestBudget(int(cfg.get("llm.max_requests_per_run", 0) or 0), _minutes(cfg) * 60)
+        return only
     from .cloudflare import ChainLLM
     return ChainLLM(cfg, have)  # type: ignore[return-value]

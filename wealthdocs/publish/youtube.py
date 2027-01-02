@@ -41,8 +41,23 @@ def can_upload(scope: str) -> bool:
     return False
 
 
+# Google answers that mean "the owner must sign in again". Anything else (odd 400/401 bodies, outages) is retried and
+# ends as a plain UploadError. Keep equal to DEAD_CODES in scripts/ci_mode.py (a test compares them).
+LOGIN_DEAD_CODES = ("invalid_grant", "invalid_client", "unauthorized_client", "deleted_client", "disabled_client",
+                    "invalid_scope")
+
+
 class UploadError(RuntimeError):
     """Upload failed. Messages never contain secrets."""
+
+
+class LoginDead(UploadError):
+    """Google rejected the stored login (expired or revoked refresh token, or client id/secret/token that do not
+    belong together). Retrying cannot help: the owner must sign in again. `code` is Google's error code."""
+
+    def __init__(self, message: str, code: str = ""):
+        super().__init__(message)
+        self.code = code
 
 
 class AlreadyUploaded(UploadError):
@@ -79,6 +94,15 @@ def _error_reason(resp) -> str:
     return str(resp.status_code)
 
 
+def _error_code(resp) -> str:
+    """Google's OAuth `error` string (for example invalid_grant), or ''."""
+    try:
+        err = resp.json().get("error")
+        return err if isinstance(err, str) else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def refresh_access_token(cfg) -> str:
     cid = cfg.secret("YOUTUBE_CLIENT_ID")
     csec = cfg.secret("YOUTUBE_CLIENT_SECRET")
@@ -103,17 +127,37 @@ def refresh_access_token(cfg) -> str:
             if token:
                 global LAST_SCOPE
                 LAST_SCOPE = str(body.get("scope") or "")
+                if LAST_SCOPE and not can_upload(LAST_SCOPE):
+                    raise LoginDead("The login works but does not allow uploading videos (missing the "
+                                    "youtube.upload permission). Sign in again with scripts/youtube_auth.py "
+                                    "and accept every box.", "insufficient_scope")
                 return token
             raise UploadError("Google returned no access token.")
         reason = _error_reason(resp)
-        if resp.status_code in (400, 401):
+        if resp.status_code in (400, 401) and _error_code(resp) in LOGIN_DEAD_CODES:
             hint = ("The refresh token was rejected. If the OAuth app is in 'Testing' status the token "
                     "expires after 7 days; publish the app ('In production') and run "
                     "scripts/youtube_auth.py again. See docs/SETUP.md.")
-            raise UploadError(f"Token refresh failed ({reason}). {hint}")
+            raise LoginDead(f"Token refresh failed ({reason}). {hint}", _error_code(resp))
         last = reason
         _sleep(2 ** attempt)
     raise UploadError(f"Token refresh failed ({last}).")
+
+
+def login_state(cfg) -> tuple:
+    """(state, detail): state is "ok", "dead" (owner must sign in again), "temporary" (Google outage or network;
+    try again later) or "missing" (secrets not set). One token refresh; never raises; detail has no secrets."""
+    if not has_credentials(cfg):
+        return "missing", "YouTube secrets missing"
+    try:
+        refresh_access_token(cfg)
+    except LoginDead as exc:
+        return "dead", "%s (%s)" % (exc.code or "rejected", str(exc)[:160])
+    except UploadError as exc:
+        return "temporary", str(exc)[:200]
+    except Exception as exc:  # noqa: BLE001
+        return "temporary", type(exc).__name__
+    return "ok", "login works"
 
 
 def _auth(token: str) -> Dict[str, str]:
@@ -344,6 +388,58 @@ def _wait_processing(token: str, video_id: str, polls: int = 6, delay: float = 1
     return state
 
 
+def video_facts(token: str, video_id: str) -> Dict[str, Any]:
+    """What YouTube says about one video (videos.list, 1 quota unit). Never raises.
+
+    {"checked": bool, "exists": bool, "privacy", "upload_status", "processing_status", "failure_reason",
+     "rejection_reason", "blocked_regions", "error"}. checked=False means the API could not be asked (outage,
+    network): nothing is known, which is not the same as "the video is gone" (exists=False with checked=True).
+    """
+    facts: Dict[str, Any] = {"checked": False, "exists": False, "privacy": "", "upload_status": "",
+                             "processing_status": "", "failure_reason": "", "rejection_reason": "",
+                             "blocked_regions": [], "error": ""}
+    try:
+        resp = _request("GET", f"{API}/videos", headers=_auth(token),
+                        params={"part": "status,processingDetails,contentDetails", "id": video_id})
+    except requests.RequestException as exc:
+        facts["error"] = type(exc).__name__
+        return facts
+    if resp.status_code != 200:
+        facts["error"] = "HTTP " + _error_reason(resp)
+        return facts
+    try:
+        items = resp.json().get("items") or []
+    except ValueError:
+        facts["error"] = "unreadable reply"
+        return facts
+    facts["checked"] = True
+    if not items:
+        return facts
+    item = items[0]
+    status = item.get("status") or {}
+    region = (item.get("contentDetails") or {}).get("regionRestriction") or {}
+    facts.update(exists=True, privacy=str(status.get("privacyStatus") or ""),
+                 upload_status=str(status.get("uploadStatus") or ""),
+                 processing_status=str((item.get("processingDetails") or {}).get("processingStatus") or ""),
+                 failure_reason=str(status.get("failureReason") or ""),
+                 rejection_reason=str(status.get("rejectionReason") or ""),
+                 blocked_regions=list(region.get("blocked") or []))
+    return facts
+
+
+def prove_upload(token: str, video_id: str, polls: int = 6, delay: float = 10.0) -> Dict[str, Any]:
+    """Ask YouTube (up to `polls` times, until processing has an outcome) what became of the upload."""
+    facts = video_facts(token, video_id)
+    for _ in range(max(0, polls - 1)):
+        done = facts["checked"] and (not facts["exists"] or facts["upload_status"] in ("failed", "rejected", "deleted")
+                                     or facts["processing_status"] in ("succeeded", "failed", "terminated"))
+        if done:
+            break
+        _sleep(delay)
+        facts = video_facts(token, video_id)
+    return facts
+
+
 def upload(cfg, meta: dict, result) -> dict:
     if cfg.mock:
         log.info("Mock mode: not uploading.")
@@ -383,8 +479,10 @@ def upload(cfg, meta: dict, result) -> dict:
         except Exception as exc:
             log.warning("Captions not added (%s)", exc)
     try:
-        state = _wait_processing(token, video_id)
-        log.info("Processing state: %s", state)
-    except Exception as exc:
-        log.warning("Could not check processing (%s)", type(exc).__name__)
-    return {"video_id": video_id, "url": url}
+        facts = prove_upload(token, video_id)
+        log.info("YouTube says: privacy=%s upload=%s processing=%s", facts["privacy"], facts["upload_status"],
+                 facts["processing_status"])
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not check the upload (%s)", type(exc).__name__)
+        facts = {"checked": False, "error": type(exc).__name__}
+    return {"video_id": video_id, "url": url, "facts": facts}

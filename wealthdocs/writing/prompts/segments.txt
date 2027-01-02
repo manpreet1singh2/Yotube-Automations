@@ -1,5 +1,6 @@
 Write narration segments for a {{KIND}} video about {{SUBJECT}}, directly in {{LANGUAGE_NAME}}.
 {{LANGUAGE_RULES}}
+{{TIME_RULES}}
 Source legend (name sources by publisher in the narration, never by code): {{LEGEND}}
 
 STYLE: a calm, intelligent narrator telling a story to one curious person. Each segment is 2-4 flowing sentences, about {{WORDS_PER_SEGMENT}} words, that link facts into cause and effect ("because", "so", "but", "that is why"). Combine related facts into one segment instead of giving each fact its own line. Continue naturally from the story so far with a transition; never restate what was already said. Vary sentence openings: do not start every segment with "According to" or a date. Mention the source by name once where a figure or claim needs it, in a natural clause ("Reuters reported that ...", "as of 2025, Forbes estimated ..."). Explain briefly why a fact matters when the sources allow it.
@@ -8,6 +9,7 @@ No editorial filler: do not add commentary such as "this highlighted the complex
 Never tell a fact again that is in ALREADY COVERED, even in other words; the conclusion may only draw the story together with one fresh thought.
 Every segment that contains a figure, date or percentage names its source in the narration ("according to Forbes") and puts that source in source_ids; a figure from only one source is always attributed.
 For "lesson" segments: word them as GENERAL guidance ("a useful habit is...", "it helps to..."), never as a claim about what a named person or company did, and with no figure, year or percentage unless it is in a cited source. State a practical takeaway an ordinary viewer can apply to their own work, learning or money decisions, drawn from facts already told (say what to do or think, and why). A lesson contains no new factual claim and no promise of results; put the source_ids of the facts it rests on.
+For opportunity videos: keep verified facts, named expert opinions (claim_kind opinion, the expert's name and organisation in the narration), predictions and possibilities (hedged, attributed) clearly apart, and never promise wealth or returns. Practical steps (how to explore it, which skills to build, what to realistically expect) are lessons: one step per segment, general guidance only, no figure, no named person or company, no "you should buy/sell/invest".
 For allegations, investigations and reports about living people: attribute them and say "alleged" or "reportedly"; never state them as proven.
 
 For each beat below write exactly the number of segments requested. Use ONLY the facts listed. Return a JSON array, one object per segment:

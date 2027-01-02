@@ -40,3 +40,30 @@ def sentences(text: str):
 
 def words(text: str):
     return re.findall(r"[\w\u0900-\u097F']+", text.lower())
+
+
+# ---- evergreen scripts: spare videos may be published up to three weeks after they are written ------------------
+EVERGREEN_MARK = "[evergreen]"  # kept in Topic.reason, which survives Script.to_dict()/from_dict() and is never published
+_DEV_L, _DEV_R = r"(?<![\u0900-\u097F])", r"(?![\u0900-\u097F])"
+RELATIVE_TIME_EN = re.compile(
+    r"\b(?:recently|lately|of late|currently|presently|at the moment|right now|as of now|nowadays|these days|yesterday|tomorrow|"
+    r"(?:this|last|next|past|coming|previous|upcoming) (?:week|month|quarter|year|weekend|fortnight|few (?:days|weeks|months)|couple of (?:days|weeks|months))|"
+    r"(?:just|newly) (?:announced|launched|released|reported|unveiled)|latest|newest|ongoing|in recent (?:days|weeks|months|years)|over the past (?:few )?(?:days|weeks|months)|"
+    r"so far this (?:year|month)|a (?:few|couple of) (?:days|weeks|months) ago)\b", re.I)
+RELATIVE_TIME_HI = re.compile(
+    _DEV_L + r"(?:हाल ही में|हाल में|हाल के|इस हफ्ते|इस हफ़्ते|इस सप्ताह|इस महीने|इस साल|इस वर्ष|इस तिमाही|पिछले हफ्ते|पिछले हफ़्ते|पिछले सप्ताह|पिछले महीने|पिछले साल|पिछले वर्ष|"
+    r"अगले हफ्ते|अगले हफ़्ते|अगले सप्ताह|अगले महीने|अगले साल|अगले वर्ष|फिलहाल|फ़िलहाल|आजकल|वर्तमान में|इन दिनों|कल|ताज़ा|ताजा|नवीनतम|हालिया|हाल की|बीते कुछ)" + _DEV_R)
+ABSOLUTE_DATE = re.compile(r"\b(?:1[5-9]|20)\d\d\b")
+
+ADVICE_EN = [r"\byou (?:should|must|need to|ought to|have to) (?:buy|sell|invest|put|move|borrow|quit|trade|short|hold)\b",
+             r"\b(?:i|we) (?:recommend|advise|suggest) (?:you )?(?:buy|sell|invest|put|hold)", r"\b(?:buy|sell) (?:this|these|the) (?:stock|share|coin|token|fund)s?\b",
+             r"\binvest (?:all|most|half) of your\b"]
+ADVICE_HI = [r"आपको .{0,40}(?:खरीदना|बेचना|निवेश करना|लगाना) चाहिए", r"(?:यह|ये|इस) (?:शेयर|स्टॉक|कॉइन|फंड) (?:खरीदें|बेचें)", r"अपनी (?:बचत|पूंजी|पूँजी) .{0,20}(?:लगाएं|लगाइए|लगा दें)", r"नौकरी छोड़"]
+
+CLICKBAIT_EN = [r"you won'?t believe", r"\bshocking\b", r"\binsane\b", r"\bunbelievable\b", r"nobody (?:is )?talk(?:s|ing) about", r"they don'?t want you to know", r"\bsecret (?:to|of|behind)\b",
+                r"this one (?:trick|thing)", r"\bmind[- ]blowing\b", r"\bgame[- ]changer\b", r"\bbreaking\b", r"\bexposed\b", r"\bmillions? (?:of dollars )?overnight\b", r"\bbefore it'?s too late\b"]
+CLICKBAIT_HI = [r"यकीन नहीं करेंगे", r"विश्वास नहीं करेंगे", r"चौंकाने वाला", r"चौंकाने वाली", r"सबसे बड़ा राज", r"राज़ खुला", r"पर्दाफाश", r"कोई नहीं बताता", r"दिमाग हिला"]
+
+# sentences that tell the future as if it were certain (the reviewer's "prediction stated as fact" repair removes these unless hedged)
+PREDICTION_EN = re.compile(r"\b(?:will|going to|is certain to|are certain to|inevitabl\w*|definitely|surely|bound to|by (?:1[5-9]|20|21)\d\d)\b", re.I)
+PREDICTION_HI = re.compile(r"(?:होगा|होगी|होंगे|जाएगा|जाएगी|जाएंगे|जाएँगे|निश्चित|तय है|ज़रूर|जरूर)")

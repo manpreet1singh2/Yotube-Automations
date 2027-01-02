@@ -18,8 +18,12 @@ These notes come from Google's pages on that date. Policies change, so re-check 
 
 ## Login token expiry
 
-- While the OAuth app's publishing status is **Testing**, Google expires the refresh token **7 days** after consent. The setup guide has you set **In production** so the channel keeps working (https://support.google.com/cloud/answer/15549945).
-- A token can still stop working if you change the Google password, remove the app at https://myaccount.google.com/permissions, or it is unused for 6 months. Then the run fails with a message saying the refresh token was rejected: run `scripts/youtube_auth.py` again and replace the `YOUTUBE_REFRESH_TOKEN` secret.
+- While the Google OAuth app's publishing status is **Testing**, Google expires the refresh token about **7 days** after sign-in. You must move the app to **In production**: Google Cloud > Google Auth Platform > **Audience** > **Publish app** (https://support.google.com/cloud/answer/15549945). [SETUP.md](SETUP.md) Step 3 has the steps. "In production" shows an "unverified app" warning at sign-in; for your own channel you click **Advanced > Go to ... (unsafe)**.
+- A token made while the app was in Testing keeps the 7-day limit. After publishing the app, sign in again once and replace the secret.
+- A token can also stop working if you change the Google password, remove the app at https://myaccount.google.com/permissions, or do not use it for 6 months.
+- What you see: the run fails with "Token refresh failed ... The refresh token was rejected", the issue `daily-run-failed` is opened, and nothing is uploaded that day.
+- What to do: run `python scripts/youtube_auth.py` on your computer (`--port 8080` for a "Web application" OAuth client with redirect URI `http://127.0.0.1:8080`; a "Desktop app" client needs no redirect URI; `--account <email>` picks the Google account), then put the new token into the GitHub secret `YOUTUBE_REFRESH_TOKEN`. Full steps: [SETUP.md](SETUP.md), "Sign in again".
+- The login needs both permissions `youtube.upload` and `youtube.force-ssl`. If the setup check says the token lacks upload permission, sign in again and allow every box.
 
 ## "Altered or synthetic content" label
 
@@ -41,8 +45,12 @@ YouTube only allows custom thumbnails on **verified** accounts (https://support.
 - Since 15 July 2025 YouTube's **"inauthentic content"** policy (formerly "repetitious content", https://support.google.com/youtube/answer/1311392) says mass-produced, repetitive or template-looking content is **not eligible for monetisation**. YouTube also says reused content without significant original commentary or added value is not eligible, and that this is judged for the channel as a whole.
 - A channel that publishes one fully automated, AI-narrated, same-format video every day **can be judged inauthentic** even if every video is accurate. Nobody can promise it will be approved or stay approved. Things that help: genuinely different structure and visuals across videos, real sources and analysis, varied titles and openings, and reviewing videos occasionally by hand. The risk is real and cannot be removed by code.
 - Viewers and YouTube may also dislike a voice that sounds robotic. Pre-roll monetisation does not affect your ability to upload; the channel can still run without income.
-- Financial topics are sensitive: avoid guarantees, say clearly this is not advice (every description includes a disclaimer), and expect some "limited ads" decisions.
+- Financial topics are sensitive. Every description includes a disclaimer, and a "how you can build wealth" video must carry a spoken "not financial advice" line (the script check fails without it). Expect some "limited ads" decisions.
 
 ## Duplicate protection
 
-Before every upload the tool asks YouTube for the channel's latest 15 uploads. If one with the marker line `wealthdocs-auto-upload` in its description was published today (India time), it refuses to upload again. This works even if `data/history.json` is lost. A video you upload by hand has no marker and does not block the day.
+At the start of each publishing run and again before the upload, the tool asks YouTube for the channel's latest 15 uploads. If one with the marker line `wealthdocs-auto-upload` in its description was published today (India time), it does not upload again. If that video is missing from `data/history.json`, the run records it. This works even if the history file is lost. A video you upload by hand has no marker and does not block the day. The check at the start is best effort (if YouTube cannot be reached it is skipped); the check right before the upload is strict: if it fails, the run stops and does not upload, to avoid a duplicate.
+
+## Where to see the result
+
+YouTube Studio > Content shows each upload. The video link is also in the run summary on GitHub (Actions > Daily video > the run). Uploads use the privacy in `publish.privacy` (now `public`).

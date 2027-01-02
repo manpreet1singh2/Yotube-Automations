@@ -1,7 +1,8 @@
 # Media sources and licences
 
-Every picture or clip in a video is one of: (1) a licensed file from Wikimedia Commons, (2) optional free stock
-(Pexels / Pixabay) for generic b-roll, or (3) a card the channel generates itself with Pillow. Nothing is paid and no
+Every picture or clip in a video is one of: (1) a licensed photo or video clip from Wikimedia Commons, (2) a photo from
+Openverse (generic b-roll only), (3) optional free stock (Pexels / Pixabay) for generic b-roll, or (4) a card the
+channel generates itself with Pillow. Nothing is paid and no
 free trial is used. Code: `wealthdocs/visuals/`.
 
 ## 1. Wikimedia Commons (no key)
@@ -59,11 +60,79 @@ The licence is read from the Commons `extmetadata` (`LicenseShortName`, `UsageTe
 * **Logos: decision.** Logos are never used, even when a file is tagged public domain: simple-text logos can be
   free of copyright but are still trademarks, and "unsure" was the stated rule. Companies are shown through
   buildings, products, factories, people and cards.
-* **Commons video (WebM/OGV): not used.** The render step passes `media="video"` files straight to ffmpeg, which
-  decodes VP8/VP9/Theora, but ffmpeg is not installed on the dev Mac so this could not be tested, and Commons
-  clips are mostly low-resolution amateur footage and large originals. Revisit only with a measured benefit.
-* Each picture may appear twice in a video (three times only if fewer than 8 usable pictures exist), never closer
-  than three segments apart.
+* Each picture or clip appears at most twice in a video (a clip once when four or more clips exist), never closer
+  than three segments apart; a small pool gets designed cards, not a third showing.
+* **Entities only count when the segment is about them.** For non-person segments a picture tied to a named entity
+  is used only if the entity is in the segment's own `visual_query` and the file is its lead image, in its own
+  category, or names it in the file title (an "AMD" chip photo no longer illustrates a "Department of Justice
+  building" segment). B-roll that is a portrait, speech, election/party/military photo, map or chart is refused unless
+  it also matches the query (event segments may show people).
+
+## 1b. Wikimedia Commons video (no key)
+
+Moving b-roll for industry / concept / place / event / company segments, never for a named person. Found with the
+same MediaWiki API (`generator=search ... filetype:video`, `prop=videoinfo` with `derivatives`). The multi-gigabyte
+original is never fetched: we pick the transcoded 1080p (else 720p) WebM derivative and download only its first
+seconds with an HTTP Range request (`visuals.video.clip_seconds`, default 12 s), then cut it with ffmpeg stream-copy
+into a muted clip, check that ffprobe can read it and that it decodes. Caps (`visuals.video` in `channel.yaml`):
+60 MB per clip, 300 MB per run, 12 clips per run. Same licence filter as photos (Public domain / CC0 / CC BY), same
+attribution. Accepted only if: at least 4 s long, source at least 720p and landscape, the words of the query are all
+in the title/description/categories (title carries one). Refused by metadata: screen recordings, slideshows, lectures,
+talks, interviews, presentations, animations/simulations/CGI, clips with subtitles or captions, trailers, logos,
+gameplay, CCTV, vlogs, and anything naming a CEO/president/actor etc. The metadata cannot prove that a clip has no
+burned-in text; the category and title words above are the only signal, so some such clips may slip through.
+
+## 1c. Openverse (keyless, optional registered key)
+
+Openverse (`api.openverse.org`, run by WordPress.org) is a search index of openly licensed images. Terms read from the
+API schema/authentication notes and live response headers on 2027-01-02:
+
+* **Anonymous use is allowed but tiny:** `x-ratelimit-limit-anon_search: 10/day` per IP (plus 100/min and 1000/day on
+  other calls), 20 results per page. The docs describe it as "a few searches a day to try out the API". After the
+  tenth search the API answers HTTP 429 with a `Retry-After` of about 24 h. About 40 queries a day are therefore NOT
+  possible anonymously, and a GitHub Actions runner shares its address with others, so even ten may not be free.
+* **Registration is free** (POST `/v1/auth_tokens/register/` with an application name, description and e-mail, then
+  verify the e-mail) and gives a client id and secret; registered applications "are automatically granted higher
+  limits" (the exact numbers are not published; more are available on request). It must be done from a normal
+  computer: registering from a server behind Cloudflare may get a 403 challenge.
+* Optional secrets: `OPENVERSE_CLIENT_ID` and `OPENVERSE_CLIENT_SECRET`. With them the code gets an OAuth2
+  client-credentials token and allows `visuals.openverse.max_queries` (40) searches per run; without them it makes at
+  most `visuals.openverse.anonymous_max_queries` (8), reads the `x-ratelimit-available-anon_search` header and stops at
+  zero. Any 429/401/403 or three failed calls disable Openverse for the rest of the run, silently. Nothing paid.
+* Openverse asks for no specific attribution text, but every record carries creator, licence, licence URL and the
+  original landing page; we store them on the `VisualAsset` and in `credits.json`, so they reach the description.
+  Openverse itself says it "cannot make any claims about the accuracy of license information".
+* **Sources used** (`visuals.openverse.sources`, default): `wordpress` (WordPress Photo Directory: CC0, submissions are
+  moderated, files 2048 px), `justtakeitfree` and `nappy` (CC0 stock sites), `nypl` and the Smithsonian collections
+  (public domain / CC0 museum and archive holdings; historical, good for documentary events). **Excluded:**
+  `wikimedia` (Commons is already a provider, including its mirrors), `flickr` and `nasa` (Openverse serves Flickr
+  files at 1024 px, below our 1600 px minimum, and Flickr licences are uploader-declared and often washed), `rawpixel`
+  (previews of 1024-1300 px), `stocksnap` (960 px thumbnails), `wellcome_collection` (medical images, the wrong-picture
+  class we saw before), `inaturalist`, `sketchfab`, `thingiverse`, `svgsilh`, `phylopic` (not photos of business
+  subjects).
+* Requested licences come from `visuals.allowed_licenses` only (`cc0`, `pdm`, `by`; `by-sa` only if listed); `mature=false`.
+  Because live tests showed that server-side `category`/`aspect_ratio` filters drop results with incomplete
+  metadata (five such queries returned nothing), size, orientation and category are checked client-side: at least 1600 px
+  wide (and, when the file name states its real size, as served), landscape (ratio 1.15+), a photograph (not
+  illustration/digitised artwork), no sensitivity flags, no logo/document/poster/text/cartoon words, no watermark or
+  stock-preview words (Shutterstock, Getty, "preview", "sample"...), CC BY only with a named creator. After download the
+  existing quality filter rejects text-like, flat or mostly white images and the real width must be at least 1600.
+* Relevance: only the contributor's own title and tags count (machine-generated tags with an accuracy score are
+  ignored); every informative word of the `visual_query` must be present and the title must carry one. Never used for a
+  named person, and the same picture/people/politics filter as Commons applies.
+
+## Residual risk of the new sources
+
+* A licence can be stated wrongly by an uploader (Commons, WordPress Photo Directory, stock sites alike); Openverse
+  only mirrors what the source says. The channel accepts this and must remove or swap an image promptly after a valid
+  complaint.
+* Personality and privacy rights: b-roll can show identifiable strangers (street, crowd, workplace shots). CC0/CC BY
+  is a copyright statement, not a model release. Mitigation: portrait/selfie/speech photos are refused for b-roll,
+  but a face in a crowd cannot be detected.
+* Trademarks and buildings: logos are excluded by title/tag words only; products and branded buildings can appear.
+* Video clips may contain burned-in text, music (Commons clips are usually silent or the soundtrack is dropped by our
+  `-an` cut) or people who are not identifiable from metadata.
+* Anonymous Openverse quota: coverage is near zero without the optional registered key.
 
 ## 2. Optional stock: Pexels and Pixabay
 

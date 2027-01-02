@@ -91,16 +91,55 @@ def _numbers(text: str) -> set:
 
 
 _NAME_WITH_DIGITS = re.compile(r"[A-Za-z][A-Za-z-]*\d+\b|\b\d+(?:st|nd|rd|th)\b")  # CNBC-TV18, 17th: not figures
+# a small whole number is exempt only when it is a plain count: not a percentage, an amount or a scaled figure
+_UNIT_AFTER = re.compile(r"^\s{0,2}(?:%|percent|per cent|percentage|dollars?|rupees?|euros?|pounds?|thousand|million|billion|trillion|lakhs?|crores?|"
+                         r"प्रतिशत|डॉलर|रुपये|रुपए|लाख|करोड़|अरब|खरब|मिलियन|बिलियन|ट्रिलियन|हज़ार|हजार)", re.I)
+_CUR_BEFORE = re.compile(r"[$\u20ac\u20b9\u00a3]\s?$")
+
+
+def _wanted(text: str) -> set:
+    """Numbers in `text` that must be found in a source: everything except a small whole number that is a plain count."""
+    t = _NAME_WITH_DIGITS.sub(" ", text).translate(_DEV_DIGITS)
+    out = set()
+    for m in _NUM_RE.finditer(t):
+        try:
+            n = float(m.group(0).replace(",", ""))
+        except ValueError:
+            continue
+        if n == int(n) and n <= 10 and not _UNIT_AFTER.match(t[m.end():m.end() + 16]) and not _CUR_BEFORE.search(t[max(0, m.start() - 2):m.start()]):
+            continue
+        out.add(n)
+    return out
+
+
+def _source_numbers(src: Any, pack: ResearchPack) -> set:
+    """Numbers a source supports: its text, title and data points, plus the YEAR of its publication date (never the day or month)."""
+    extra = " ".join("%s %s" % (d.get("label", ""), d.get("value", "")) for d in pack.data_points if d.get("source_id") == src.id)
+    year = re.match(r"\s*(\d{4})", src.published or "")
+    return _numbers(" ".join([src.text or "", src.title or "", year.group(1) if year else "", extra]))
+
+
+def sentence_numbers_unsupported(sentence: str, seg: Any, pack: ResearchPack) -> bool:
+    """True when the sentence holds a number that none of the segment's cited sources contains."""
+    wanted = _wanted(sentence)
+    if not wanted:
+        return False
+    hay = set()
+    for sid in seg.source_ids:
+        src = pack.source(sid)
+        if src is not None:
+            hay |= _source_numbers(src, pack)
+    return any(n not in hay for n in wanted)
 
 
 def numbers_match_sources(script: Script, pack: ResearchPack) -> Check:
-    """Every year and number (except tiny whole numbers) in ANY segment, lessons included, must occur in a cited
-    source (text, title, date) or data point; a segment with such a number and no source fails. Catches transcription
-    slips such as 2013 for 2023 with no LLM call."""
+    """Every year and number in ANY segment, lessons included, must occur in a cited source (text, title, data points, or the
+    year of its date); a segment with such a number and no source fails. Whole numbers of 10 or less are exempt only when no
+    percent, currency or scale word follows. Catches transcription slips such as 2013 for 2023 with no LLM call."""
     cache = {}
     bad = []
     for seg in script.segments:
-        wanted = [n for n in _numbers(_NAME_WITH_DIGITS.sub(" ", seg.narration)) if not (n == int(n) and n <= 10)]
+        wanted = _wanted(seg.narration)
         if not wanted:
             continue
         hay = set()
@@ -109,8 +148,7 @@ def numbers_match_sources(script: Script, pack: ResearchPack) -> Check:
             if src is None:
                 continue
             if sid not in cache:
-                extra = " ".join("%s %s" % (d.get("label", ""), d.get("value", "")) for d in pack.data_points if d.get("source_id") == sid)
-                cache[sid] = _numbers(" ".join([src.text, src.title, src.published, src.retrieved, extra]))
+                cache[sid] = _source_numbers(src, pack)
             hay |= cache[sid]
         missing = sorted(n for n in wanted if n not in hay)
         if missing:
@@ -120,6 +158,18 @@ def numbers_match_sources(script: Script, pack: ResearchPack) -> Check:
             else:
                 bad.append("segment %d: number(s) %s not found in the cited source(s) %s" % (seg.index, shown, ",".join(seg.source_ids)))
     return _fail("numbers_match_sources", bad)
+
+
+def metadata_supported(script: Script, pack: ResearchPack) -> Check:
+    """Every number in the title, description, tags and thumbnail text must also be in the narration that survived repair
+    (or in the subject's own name)."""
+    allowed = _numbers(" ".join(s.narration for s in script.segments) + " " + script.topic.subject)
+    text = " ".join([script.title, script.description, " ".join(script.tags), script.thumbnail_text])
+    missing = sorted(n for n in _wanted(text) if n not in allowed)
+    if missing:
+        return Check("metadata_supported", False, "title, description or tags mention number(s) %s that the narration does not contain"
+                     % ", ".join(("%d" % n) if n == int(n) else ("%g" % n) for n in missing[:4]))
+    return Check("metadata_supported", True)
 
 
 _ATTRIB_EN = ("according to", "reported", "reports", "said", "says", "stated", "estimated", "estimates", "announced", "told", "wrote", "noted", "described",
@@ -314,8 +364,81 @@ def figure_dates(script: Script) -> Check:
     return _fail("figures_carry_dates", bad)
 
 
-def all_deterministic(cfg: Any, script: Script, pack: ResearchPack) -> List[Check]:
-    return [language_script(script), tts_friendly(script), word_count(cfg, script), sources_valid(script, pack),
-            numbers_match_sources(script, pack), figures_attributed(script, pack),
-            promises(script), hedging(script), repetition(script), title(script), sections(script),
-            segment_fields(script), disclaimer(script), figure_dates(script)]
+def relative_time(script: Script) -> Check:
+    """Evergreen scripts (spare videos published up to three weeks later): no relative time words without an absolute date."""
+    pat = rules.RELATIVE_TIME_HI if script.language == "hi" else rules.RELATIVE_TIME_EN
+    bad = []
+    for seg in script.segments:
+        if seg.claim_kind == "lesson":
+            continue  # "start this week" is advice to the viewer, not a claim about when something happened
+        for sent in rules.sentences(seg.narration):
+            m = pat.search(sent)
+            if m and not rules.ABSOLUTE_DATE.search(sent):
+                bad.append("segment %d: relative time '%s' without a date (write the absolute date): %s" % (seg.index, m.group(0), sent[:70]))
+                break
+    return _fail("evergreen_absolute_dates", bad)
+
+
+def is_evergreen(script: Script) -> bool:
+    return rules.EVERGREEN_MARK in (script.topic.reason or "")
+
+
+def mark_evergreen(script: Script) -> Script:
+    """Flag a script as evergreen in a way that survives Script.to_dict()/from_dict() (Topic.reason is never published)."""
+    if not is_evergreen(script):
+        script.topic.reason = ((script.topic.reason or "") + " " + rules.EVERGREEN_MARK).strip()
+    return script
+
+
+def personal_advice(script: Script) -> Check:
+    """General guidance is required content; telling THIS viewer what to do with their money is not."""
+    pats = [re.compile(p, re.I) for p in (rules.ADVICE_HI if script.language == "hi" else rules.ADVICE_EN)]
+    bad = []
+    neg = rules.NEGATION_HI if script.language == "hi" else rules.NEGATION_EN
+    for seg in script.segments:
+        for p in pats:
+            m = p.search(seg.narration)
+            if m and not neg.search(seg.narration[max(0, m.start() - 25): m.end() + 20]):
+                bad.append("segment %d: personal financial advice '%s': %s" % (seg.index, m.group(0)[:40], seg.narration[:60]))
+                break
+    return _fail("no_personal_advice", bad)
+
+
+def lessons_general(script: Script, pack: ResearchPack) -> Check:
+    """A lesson is general guidance: it names no person or company from the story (English scripts; Hindi names are
+    Latin-free and cannot be matched)."""
+    if script.language != "en" or script.topic.kind != "opportunity":
+        return Check("lessons_are_general", True, "checked for English opportunity scripts only")
+    names = set()
+    for e in pack.entities:
+        if e.get("type") in ("person", "company"):
+            names.update(t for t in re.findall(r"[A-Z][A-Za-z]{3,}", e.get("name", "")))
+    names -= {"The", "This", "That", "With", "From", "Inc", "Corp", "Limited", "India", "Indian"}
+    bad = []
+    for seg in script.segments:
+        if seg.claim_kind != "lesson" or not names:
+            continue
+        hit = next((n for n in names if re.search(r"\b%s\b" % re.escape(n), seg.narration)), None)
+        if hit:
+            bad.append("segment %d: lesson names '%s' (lessons are general guidance, not claims about a person or company): %s" % (seg.index, hit, seg.narration[:60]))
+    return _fail("lessons_are_general", bad)
+
+
+def practical_steps(script: Script) -> Check:
+    """Opportunity videos must give the viewer practical steps: at least three lesson segments in the lessons section."""
+    if script.topic.kind != "opportunity":
+        return Check("practical_steps_present", True, "documentary")
+    n = sum(1 for s in script.segments if s.section == "lessons" and s.claim_kind == "lesson")
+    return Check("practical_steps_present", n >= 3, "" if n >= 3 else "only %d practical step segment(s) (claim_kind lesson in the lessons section); need at least 3" % n)
+
+
+def all_deterministic(cfg: Any, script: Script, pack: ResearchPack, evergreen: bool = False) -> List[Check]:
+    from . import meta
+    out = [language_script(script), tts_friendly(script), word_count(cfg, script), sources_valid(script, pack),
+           numbers_match_sources(script, pack), figures_attributed(script, pack),
+           promises(script), personal_advice(script), lessons_general(script, pack), hedging(script), repetition(script),
+           title(script), meta.check_meta(script, pack), metadata_supported(script, pack), sections(script),
+           segment_fields(script), disclaimer(script), practical_steps(script), figure_dates(script)]
+    if evergreen or is_evergreen(script):
+        out.append(relative_time(script))
+    return out

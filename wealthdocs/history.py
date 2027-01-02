@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .config import Config
+from .redact import mask_values
 from .models import KINDS, LANGUAGES
 
 HISTORY_VERSION = 1
@@ -147,7 +148,7 @@ class History:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"version": HISTORY_VERSION,
                    "entries": {k: self.entries[k] for k in sorted(self.entries)}}
-        text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        text = mask_values(json.dumps(payload, ensure_ascii=False, indent=2)) + "\n"  # the file is committed to a public repo
         fd, tmp = tempfile.mkstemp(dir=str(self.path.parent), prefix=".history-", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:

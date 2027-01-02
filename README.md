@@ -1,62 +1,66 @@
 # Wealth Stories: an automatic YouTube channel
 
-**YouTube channel:** [Beast-Punjab-5](https://www.youtube.com/channel/UCkbPDF9Fry1o937f98Lgfkw) — the daily videos made by this repository are published here.
+Channel: [Beast-Punjab-5](https://www.youtube.com/channel/UCkbPDF9Fry1o937f98Lgfkw)
 
-Every day this project makes one 8-10 minute YouTube video and uploads it, with no one needing to press a button. The videos are:
+- Makes and uploads one 8-10 minute video a day. No one presses a button.
+- Two kinds: documentaries on how rich people and companies built wealth, and "how you can build wealth" videos from the latest business news.
+- English and Hindi, alternating by date.
+- Runs only on GitHub Actions in this repository (`manpreet1singh2/Yotube-Automations`). Your laptop is not needed.
+- Free services only: GitHub Actions, free Gemini AI, free Cloudflare Workers AI as a backup, a free offline voice (Piper), free licensed pictures.
 
-- **Documentaries** about how rich people and great companies built their wealth.
-- **Practical wealth videos** built from the latest business news ("what could this mean for ordinary people?").
+## How a day works
 
-Videos alternate between **English and Hindi**. Everything runs for free on GitHub Actions, uses the free Google Gemini tier for the AI, and uses only free, properly licensed pictures and clips. No paid service and no free trial is needed.
+1. GitHub wakes a short check every hour. GitHub starts scheduled runs hours late on this repository, so the check goes by the clock instead: the day's video is made only between 17:30 and 23:30 India time. Every other hourly check ends after a few seconds, green and marked as skipped.
+2. A run first checks whether today's video already exists. If yes, it does nothing.
+3. It reads free news feeds, picks a subject and collects sources (Wikipedia, Wikidata, news articles).
+4. The AI writes a script. Checks in code remove or reject anything the sources do not support.
+5. The voice reads it, pictures are found, the video is built and checked.
+6. If every check passes, the video is uploaded, the run asks YouTube to confirm it is there and public, and `data/history.json` is updated. The run then writes one spare documentary script into `data/reserve/` for a bad day.
+7. If a subject fails, the run tries another (up to 3 per run). If the whole run fails, a later check the same evening tries again: at least 90 minutes later, at most 3 attempts a day. From 20:30, or on the third attempt, a run that cannot make a new script publishes a video made from a stored spare script. If that is not possible either, that day has no video and nothing is made up.
 
-## How one daily run works
+## Is it running?
 
-1. **News and topic.** It reads free news feeds and picks today's subject. It skips subjects used in the last year.
-2. **Research.** It collects Wikipedia, Wikidata and news article text. Every fact in the video must be supported by these sources. Wikipedia and Wikidata count as one source, so at least one news or official source outside them is also required.
-3. **Script.** Gemini writes the script; a second Gemini pass reviews it for unsupported claims. If it fails the review, the day is skipped. Nothing is made up.
-4. **Voice.** An AI voice reads the script. The length is measured and the script is shortened or extended to land inside 8-10 minutes.
-5. **Pictures.** Real photos and clips with usable licences (Wikimedia Commons, optionally Pexels and Pixabay), plus designed graphics for numbers and timelines.
-6. **Video and checks.** It builds the MP4, captions and thumbnail, then runs automatic quality checks.
-7. **Self-healing.** If a subject fails, the next-best one is tried (up to 3). If the whole run fails, the later runs of the same day (20:00 and 22:15 IST) try again. If a video was uploaded but not recorded, the next run finds it on YouTube and records it. A failed day is recorded and never made up.
-8. **Upload.** Only if every check passes, the video is uploaded with a description that has chapters, sources and picture credits. It will never upload twice on the same day.
-9. **Remember.** `data/history.json` is updated so the same subject is not repeated.
+- Repository > **Actions** tab > **Daily video**. Each run has a summary page: subject, language, length, a table of checks, and the video link or the reason for failure.
+- Most runs in the list are short green checks that were skipped. That is normal. The run that made the video is the long one (20 to 60 minutes).
+- A green run that says "Video published" has a YouTube link in the summary.
+- Check the channel in YouTube Studio (Content).
+- `data/history.json` in the repository lists each day with `published: true` or `published: false` and a reason.
+- A red run also opens a GitHub issue "Daily video run failed" (GitHub emails you). It closes by itself after the next successful run. Two other issues can appear: "YouTube login expired: action needed" and "A published video needs attention" (YouTube removed, rejected or hid a video).
 
-## What the owner sees
+## What you must do
 
-- **Every run:** a summary page (open the run in the Actions tab): subject, language, length, quality-check table, video link or the reason it failed.
-- **A failed day:** a red run **and** one GitHub issue "Daily video run failed" (label `daily-run-failed`) with the reason; GitHub emails you. It closes by itself after the next success.
-- **Nothing else to watch.** The daily history commit keeps GitHub's scheduler awake.
+1. **Once: finish the setup** in [docs/SETUP.md](docs/SETUP.md). The four YouTube and Gemini secrets are required.
+2. **Once: publish the Google app.** Google Cloud > Google Auth Platform > **Audience** > **Publish app**. The status must say **In production**. If it says Testing, the YouTube login stops after about 7 days.
+3. **When the YouTube login stops working** (a GitHub issue "YouTube login expired: action needed" appears; until it is fixed only a practice video is made each day): run `python scripts/youtube_auth.py` on your computer, sign in, and put the printed token into the GitHub secret `YOUTUBE_REFRESH_TOKEN`. Steps: [docs/SETUP.md](docs/SETUP.md), "Sign in again".
+4. **Optional:** add free `PEXELS_API_KEY` and `PIXABAY_API_KEY` secrets (and a free Openverse application) for more real photos in videos. Without them most of a video is designed cards.
+5. **To stop:** Settings > Secrets and variables > Actions > **Variables** > New repository variable `CHANNEL` = `off`. Delete it to resume.
+6. **To test without uploading:** Actions > **Daily video** > **Run workflow**, leave **Dry run** ticked. Download the video from **Artifacts** at the bottom of the run page (kept 3 days).
 
-## Secrets (exact names)
+## When something breaks
 
-`GEMINI_API_KEY`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN` (required); `PEXELS_API_KEY`, `PIXABAY_API_KEY` (optional). Nothing else. The voice is **Piper** (free, offline) by default; the Gemini voice is opt-in ([docs/VOICE_AND_VIDEO.md](docs/VOICE_AND_VIDEO.md)).
+- Open the red run and the issue. The reason is written in both.
+- Most problems fix themselves on the next attempt or the next day (free AI quota resets daily).
+- Problems you must fix: expired or revoked YouTube login, missing or wrong secret.
+- A day that failed is not made up later.
+- Details and a table of reasons: [docs/SETUP.md](docs/SETUP.md), "When a day fails".
 
-## 5-minute overview for the owner
+## Documents
 
-1. Do the one-time setup in [docs/SETUP.md](docs/SETUP.md) (about 30-40 minutes, mostly clicking).
-2. Run the **preflight** (Actions > Daily video > Run workflow > tick "Only check the setup"), then a **dry run**, and watch the test video.
-3. Switch the daily schedule on (it is already on once the secrets exist).
-4. **To stop everything at any time**, set the repository variable `CHANNEL` to `off` (Settings > Secrets and variables > Actions > Variables). Delete it to resume.
-
-## Documentation
-
-- [docs/SETUP.md](docs/SETUP.md): step-by-step setup, secrets, first test, switching on and off.
-- [docs/YOUTUBE.md](docs/YOUTUBE.md): YouTube API rules, quota, AI disclosure, monetisation risks.
-- [docs/LIMITATIONS.md](docs/LIMITATIONS.md): what cannot be done for free or cannot be guaranteed. Please read it.
-- [docs/GEMINI.md](docs/GEMINI.md): how the free Gemini AI is used.
-- [docs/MEDIA_LICENSES.md](docs/MEDIA_LICENSES.md): which pictures are allowed and how credit is given.
+- [docs/SETUP.md](docs/SETUP.md): setup, secrets, first test, stopping, changing settings.
+- [docs/YOUTUBE.md](docs/YOUTUBE.md): YouTube rules, quota, login expiry, AI label, monetisation risk.
+- [docs/LIMITATIONS.md](docs/LIMITATIONS.md): what cannot be promised. Please read.
+- [docs/GEMINI.md](docs/GEMINI.md): the AI models and the Cloudflare backup.
+- [docs/MEDIA_LICENSES.md](docs/MEDIA_LICENSES.md): allowed pictures and credits.
 - [docs/VOICE_AND_VIDEO.md](docs/VOICE_AND_VIDEO.md): voices and video building.
-- [CONTRACT.md](CONTRACT.md): technical interface between the code modules (for developers).
-
-## Settings
-
-All channel settings (language, video length, privacy, tags) are in [config/channel.yaml](config/channel.yaml). Secrets are never stored in the repository; they live in GitHub Secrets. [.env.example](.env.example) lists the secret names.
+- [CONTRACT.md](CONTRACT.md): interfaces between code parts (for developers).
+- [config/channel.yaml](config/channel.yaml): channel settings. [.env.example](.env.example): secret names.
 
 ## For developers
 
-```
+```bash
 pip install -r requirements-dev.txt
 python -m pytest -q
 python -m wealthdocs run --mock --dry-run      # offline end-to-end test, needs ffmpeg
-python -m wealthdocs check [--offline]         # preflight: secrets, Gemini key, YouTube login, ffmpeg, voices, fonts
+python -m wealthdocs check [--offline]         # setup check: secrets, keys, YouTube login, ffmpeg, voices, fonts
+python -m wealthdocs reserve                   # write one spare script (only after today's video is published)
 ```

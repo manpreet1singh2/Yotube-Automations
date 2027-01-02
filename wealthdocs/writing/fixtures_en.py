@@ -56,11 +56,11 @@ DOC_BONUS = [
 OPPORTUNITY = [
 ("hook", "fact", "title", "A Change Worth Watching", "Some changes arrive quietly and are obvious only in hindsight. The shift around {s} may be one of them, and this film looks at what the sources actually say."),
 ("hook", "possibility", "industry", "Why Now?", "Why does this matter today? Because several trends are meeting at once, and people who understand them early may have more choices later. May is the key word, not will."),
-("intro", "fact", "concept", "What We Will Cover", "We will separate what is known from what is only expected. First the facts as of the latest sources, then the opportunities they may open, and finally the risks that come with them."),
+("intro", "fact", "concept", "What We Will Cover", "We will separate what is known from what is only expected. First the facts as of the sources we have, then the opportunities they may open, and finally the risks that come with them."),
 ("intro", "fact", "concept", "How We Use Sources", "Every figure here carries its date and its source. Opinions are named as opinions, predictions are called predictions, and where the evidence is thin, we will tell you."),
 ("body", "fact", "event", "What Is Changing", "According to the sources reviewed for this film, the area around {s} is changing because of new technology, new rules and shifting customer habits. These forces are documented, not guessed."),
-("body", "fact", "industry", "The Background", "To see why the change matters, look at how the industry worked until recently. Costs were high, access was limited, and a few large players decided what was available and at what price."),
-("body", "fact", "stat", "What the Data Shows", "The data points in our sources describe growth in activity and investment in recent years. Each figure should be read with its date, because conditions in this area move quickly."),
+("body", "fact", "industry", "The Background", "To see why the change matters, look at how the industry worked some years ago. Costs were high, access was limited, and a few large players decided what was available and at what price."),
+("body", "fact", "stat", "What the Data Shows", "The data points in our sources describe growth in activity and investment over the years described. Each figure should be read with its date, because conditions in this area move quickly."),
 ("body", "opinion", "person", "What Experts Say", "Analysts quoted in the sources describe the trend as significant, though they disagree about its speed. Their views are opinions based on current evidence, and some of them have been wrong before."),
 ("body", "possibility", "concept", "The Emerging Opportunity", "If these trends continue, new kinds of work, services and businesses could appear around {s}. Nobody can say exactly which ones will last, so curiosity should come before commitment."),
 ("body", "fact", "concept", "Why It Matters", "It matters because the way people earn and save is shaped by such shifts. Earlier changes of this kind created new jobs and new businesses, and they also removed old ones."),
@@ -117,6 +117,6 @@ OPPORTUNITY_EXTRA = [
 ("body", "lesson", "concept", "Build Proof of Work", "Keep a small portfolio of real work, even if it is unpaid at first. Evidence of what you can do is often more persuasive to clients and employers than certificates."),
 ("body", "fact", "concept", "Time and Energy Budget", "Treat your time as part of the budget. A few focused hours each week, kept up for a year, usually beat a burst of enthusiasm that fades after a month."),
 ("body", "possibility", "industry", "Slow Adoption", "Adoption may also be slower than headlines suggest. Companies often take years to change how they work, which could give careful learners time to prepare."),
-("body", "fact", "concept", "Comparing Options", "Compare at least three options before choosing a course, tool or service. Look at costs, reviews from real users and how recently the material was updated."),
+("body", "fact", "concept", "Comparing Options", "Compare at least three options before choosing a course, tool or service. Look at costs, reviews from real users and the date the material was last updated."),
 ("body", "possibility", "concept", "Failure Is Information", "If an experiment does not work, treat it as information. You may have learned that a field does not suit you, which is a useful result that cost little."),
 ]

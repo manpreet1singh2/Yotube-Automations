@@ -1,6 +1,9 @@
 You are a strict fact-checker. For each numbered segment below, check every factual sentence against the text of the sources it cites (and only those). 
 A sentence is UNSUPPORTED if the source text does not state it or clearly imply it, if a number, date, name or quote differs from the source, if an opinion is presented as fact, if a prediction or possibility is presented as certain, or if a figure has no date although the source gives one. Sentences marked claim_kind "lesson" are the writer's takeaways: flag them only if they contain new factual claims or promise outcomes.
-Return JSON: {"unsupported": [{"segment": 12, "sentence": "<the exact sentence from the narration>", "reason": "<what the source says instead>"}]} (empty list if all supported).
+A spoken remark that the video is general information, not financial advice, is not a claim. General practical guidance worded as a habit or step ("a sensible first step is to...") is not a claim either. A figure is dated when the narration gives the date or year, says "as of" the source's own publication year, or names the dated report it comes from. Flag only what is really unsupported; do not flag wording or style.
+An item whose text starts with "TITLE:" is the video's YouTube title and description: flag any claim or figure in it that the cited sources do not support, the same way.
+Return ONE JSON object with exactly these keys, in this order: {"unsupported": [{"segment": 12, "sentence": "<the sentence copied exactly from the narration>", "reason": "<what the source says instead>"}], "checked": [<the number of EVERY segment you checked, each one listed>]}
+"unsupported" is an empty list if all is supported. "checked" must be the LAST key and must list every segment number below (a reply without it, or with a missing number, is treated as not reviewed and asked again).
 
 SEGMENTS:
 {{SEGMENTS}}

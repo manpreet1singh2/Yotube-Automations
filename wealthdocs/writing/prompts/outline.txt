@@ -10,6 +10,7 @@ Every fact id may appear in only ONE beat (the hook may preview a fact that the 
 Return a JSON array of beats in story order. Each beat:
 {"section": one of hook|intro|body|lessons|risks|conclusion, "purpose": "the question this beat answers and how it leads to the next, one line", "fact_ids": ["F3","F7"], "claim_kind": "fact|opinion|prediction|possibility|lesson", "segments": how many segments (1-4)}
 The beats' "segments" add up to about {{N_SEGMENTS}}. Sections stay in the order given. Lessons beats have claim_kind "lesson" and list the fact_ids they are drawn from. Omit beats the facts cannot support (for example mistakes, if no source reports any).
+For an opportunity video, give each of these its own beat where the facts allow: what is changing; the emerging opportunity; why it matters; which industries; what named experts say (opinions); what is only predicted or possible; how an ordinary person can explore it; skills needed; what to realistically expect. The lessons section then holds 3-5 practical steps, one per segment, all claim_kind lesson. A video must never promise wealth.
 
 FACTS:
 {{FACTS}}

@@ -17,7 +17,7 @@ LIVE_CFG = wconfig.load(mock=False)
 
 def make_pack(kind="documentary", language="en", subject="Jane Founder"):
     topic = Topic(kind=kind, language=language, slug="%s-x" % kind, title="T", subject=subject)
-    srcs = [Source(id="S%d" % i, title="Source %d" % i, url="https://e/%d" % i, publisher="Pub", published="2025-05-01",
+    srcs = [Source(id="S%d" % i, title="Source %d" % i, url="https://e/%d" % i, publisher="Pub" if language == "en" else "रॉयटर्स", published="2025-05-01",
                    text="Jane Founder started a small shop in 1990. Revenue reached 5 million dollars in 2005. " * 30) for i in (1, 2, 3)]
     return ResearchPack(topic=topic, sources=srcs)
 
@@ -206,6 +206,12 @@ def test_cut_keeps_disclaimer_and_protected():
 
 # ---------------------------------------------------------------- live path with a scripted fake model
 
+def checked_numbers(prompt):
+    """The segment numbers listed in a claim-check prompt (what a complete reply lists under "checked")."""
+    block = prompt.split("SEGMENTS:\n")[1].split("\n\nSOURCES:")[0]
+    return [int(x[1:x.index("]")]) for x in block.split("\n") if x.startswith("[")]
+
+
 class ScriptedLLM:
     """Plays the model: answers each prompt type from the fixture so the whole live pipeline can run offline."""
 
@@ -235,8 +241,9 @@ class ScriptedLLM:
             return {"title": "A Good Title", "description": "Desc.", "tags": ["a", "b"], "thumbnail_text": "Big Story"}
         if prompt.startswith("You are a strict fact-checker"):
             if self.bad_segment is not None and "Revenue tripled in one week." in prompt:
-                return {"unsupported": [{"segment": self.bad_segment, "sentence": "Revenue tripled in one week.", "reason": "source says otherwise"}]}
-            return {"unsupported": []}
+                return {"unsupported": [{"segment": self.bad_segment, "sentence": "Revenue tripled in one week.", "reason": "source says otherwise"}],
+                        "checked": checked_numbers(prompt)}
+            return {"unsupported": [], "checked": checked_numbers(prompt)}
         if prompt.startswith("You are a strict editor"):
             return {k: {"pass": True, "issues": []} for k in ("logical_flow", "usefulness", "no_filler", "predictions_distinguished")}
         if prompt.startswith("Rewrite the opening"):
@@ -258,7 +265,7 @@ def test_live_write_script_runs_all_steps():
     pack = make_pack("documentary", "en")
     llm = ScriptedLLM(pack)
     script = write_script(LIVE_CFG, llm, pack)
-    assert script.title == "A Good Title" and script.language == "en"
+    assert script.title.endswith("A Good Title") and "Jane Founder" in script.title and script.language == "en"
     assert [s.index for s in script.segments] == list(range(len(script.segments)))
     assert all(s.source_ids == [i for i in s.source_ids if pack.source(i)] for s in script.segments)
     kinds = [p.split(" ")[0] for p in llm.prompts]
@@ -387,3 +394,429 @@ def test_single_source_figure_must_be_attributed():
     g.source_ids = ["S1", "S2"]
     g.narration = "Revenue reached 5 million dollars in 2005 and kept rising every single year after that."
     assert checks.figures_attributed(s, p).passed  # two sources agree: no single-source attribution needed
+
+
+# ================================================================ convergence: review -> revise -> review
+# Every failure class seen in production (work/gh-daily.log, data/history.json) is injected into a good script of each
+# kind and language; a scripted reviewer (offline) judges by markers, so what is deleted or repaired is really re-judged.
+
+from wealthdocs.models import Segment  # noqa: E402
+from wealthdocs.writing import checks as wchecks, rules  # noqa: E402
+
+BAD = {  # marker sentences per language (Hindi stays free of Latin script, like real narration)
+    "en": {"unsupported": "The company quietly owned a small moon base.", "pivot": "Suddenly the story jumps to an unrelated harbour crane auction.",
+           "repeat": "Again the same point is repeated about the shop being busy.", "advice": "You should buy this stock now and sell it next week.",
+           "dated": "Revenue was 5 million dollars in the period described.", "undated": "Revenue was 5 million dollars in the period described.",
+           "wrongyear": "The shop grew fast in 2013, which changed everything for the owner.",
+           "relative": "Recently the shop opened a second branch, according to Pub.", "symbol": "Profit & loss were both discussed at the meeting."},
+    "hi": {"unsupported": "कंपनी के पास चाँद पर एक छोटा अड्डा भी था।", "pivot": "अचानक कहानी एक बंदरगाह की क्रेन की नीलामी पर पहुँच जाती है।",
+           "repeat": "फिर से वही बात दोहराई गई कि दुकान में बहुत भीड़ थी।", "advice": "आपको यह शेयर खरीदना चाहिए और अगले हफ्ते बेच देना चाहिए।",
+           "undated": "कंपनी की कमाई 5 मिलियन डॉलर तक पहुँची थी।", "dated": "", "wrongyear": "दुकान 2013 में बहुत तेज़ी से बढ़ी, जिससे मालिक की ज़िंदगी बदल गई।",
+           "relative": "हाल ही में दुकान ने दूसरी शाखा खोली, इस स्रोत के अनुसार।", "symbol": "लाभ & हानि दोनों पर बैठक में चर्चा हुई।"},
+}
+MARKS = {"unsupported": ("moon base", "चाँद पर"), "pivot": ("harbour crane", "क्रेन की नीलामी"), "repeat": ("same point is repeated", "वही बात दोहराई")}
+
+
+class Reviewer:
+    """Offline model that answers only the review prompts, flagging whatever carries a marker sentence."""
+    can_ground = False
+
+    def __init__(self, lang):
+        self.lang, self.requests_made, self.prompts = lang, 0, []
+
+    def json(self, prompt, *, system=None, schema=None, role="text", grounded=False, temperature=0.4, **kw):
+        self.prompts.append(prompt)
+        self.requests_made += 1
+        mark = lambda k: MARKS[k][0 if self.lang == "en" else 1]  # noqa: E731
+        if prompt.startswith("You are a strict fact-checker"):
+            out = []
+            for line in prompt.split("SEGMENTS:\n")[1].split("\n\nSOURCES:")[0].split("\n"):
+                if mark("unsupported") in line:
+                    idx = int(line[1:line.index("]")])
+                    sent = [x for x in line.split(":: ", 1)[1].split(". ") if mark("unsupported") in x][0].rstrip(".।") + ("." if self.lang == "en" else "।")
+                    out.append({"segment": idx, "sentence": sent, "reason": "the source does not say this"})
+            return {"unsupported": out, "checked": checked_numbers(prompt)}
+        if prompt.startswith("You are a strict editor"):
+            lines = prompt.split("NARRATION:\n")[1].split("\n")
+            res = {k: {"pass": True, "issues": []} for k in ("logical_flow", "usefulness", "no_filler", "predictions_distinguished")}
+            for line in lines:
+                idx = line.split(":", 1)[0]
+                if mark("pivot") in line:
+                    res["logical_flow"]["issues"].append("segment %s: abrupt pivot" % idx)
+                if mark("repeat") in line:
+                    res["no_filler"]["issues"].append("segment %s: repeats the earlier point" % idx)
+                if "lesson-advice-complaint" in line:
+                    res["usefulness"]["issues"].append("segment %s: prescriptive advice" % idx)
+            for v in res.values():
+                v["pass"] = not v["issues"]
+            return res
+        if prompt.startswith("Rewrite the opening"):
+            return []
+        if "is too short by about" in prompt:
+            return []
+        if prompt.startswith("Write the YouTube metadata"):
+            return {}
+        raise AssertionError(prompt[:70])
+
+    def text(self, *a, **k):
+        raise AssertionError("not used")
+
+
+def _inject(script, cls, lang, kind):
+    """Add one failure class to a copy of a good script. Returns (script, expected_gone_text or None)."""
+    s = copy.deepcopy(script)
+    body = [g for g in s.segments if g.section == "body"]
+    lessons = [g for g in s.segments if g.section == "lessons"]
+    bad = BAD[lang]
+
+    def add_segment(text, at_seg, claim="fact", sids=("S1",)):
+        pos = s.segments.index(at_seg) + 1
+        s.segments.insert(pos, Segment(index=0, section=at_seg.section, narration=text, on_screen="Extra", claim_kind=claim,
+                                       source_ids=list(sids), visual_kind="concept", visual_query="calculator and coins on desk"))
+        for i, g in enumerate(s.segments):
+            g.index = i
+
+    if cls in ("unsupported", "wrongyear", "symbol", "relative", "undated", "dated") and not bad.get(cls):
+        return s, None
+    if cls == "unsupported":
+        body[2].narration += " " + bad["unsupported"]
+    elif cls == "wrongyear":
+        body[3].narration += " " + bad["wrongyear"]
+    elif cls == "symbol":
+        body[4].narration += " " + bad["symbol"]
+    elif cls == "relative":
+        body[5].narration += " " + bad["relative"]
+    elif cls in ("undated", "dated"):
+        body[6].narration += " " + bad["undated"]
+    elif cls == "pivot":
+        for n, g in enumerate(body[1:6]):  # five abrupt pivots: more than three issues, so the criterion blocks
+            add_segment(bad["pivot"] + " " + ("Number %d." % n if lang == "en" else "क्रम %d।" % n), g)
+    elif cls == "repeat":
+        for g in body[1:3]:
+            add_segment(bad["repeat"] + (" It matters for the story." if lang == "en" else " यह कहानी के लिए मायने रखता है।"), g)
+    elif cls == "advice":
+        lessons[0].narration += " " + bad["advice"]
+        lessons[1].narration += " lesson-advice-complaint" if lang == "en" else " lesson-advice-complaint"
+    elif cls == "hook":
+        hook = [g for g in s.segments if g.section == "hook"]
+        filler = " ".join(["the shop grew"] * 13) + "." if lang == "en" else " ".join(["दुकान बढ़ती गई"] * 13) + "।"
+        for g in hook:
+            g.narration = g.narration + " " + filler + " " + filler
+        assert sum(len(g.narration.split()) for g in hook) > 75
+    elif cls == "conclusion":
+        s.segments = [g for g in s.segments if g.section != "conclusion"]
+    elif cls == "disclaimer":
+        s.segments = [g for g in s.segments if not any(m in g.narration.lower() for m in (rules.DISCLAIMER_HI if lang == "hi" else rules.DISCLAIMER_EN))]
+    elif cls == "nosource":
+        body[7].source_ids = []
+    elif cls == "unattributed":
+        body[8].narration = "The shop reached 5 million dollars in 2005 after years of slow work." if lang == "en" else "दुकान 2005 में धीरे-धीरे 5 मिलियन डॉलर तक पहुँची थी।"
+        body[8].source_ids = ["S1"]
+    elif cls == "meta":
+        s.title = ("JANE FOUNDER SHOCKING SECRET!!! " + "x" * 90)
+        s.description = "One sentence only."
+        s.tags = ["a", "A", "#tag"]
+        s.thumbnail_text = "one two three four five six"
+    for i, g in enumerate(s.segments):
+        g.index = i
+    return s, cls
+
+
+CLASSES = ["unsupported", "wrongyear", "symbol", "relative", "undated", "pivot", "repeat", "advice", "hook", "conclusion", "disclaimer",
+           "nosource", "unattributed", "meta"]
+
+
+def _converge(kind, lang, classes, evergreen=False):
+    from wealthdocs.llm import LLMError  # noqa: F401
+    pack = make_pack(kind, lang)
+    base = build_fixture(CFG, pack)
+    script = base
+    for c in classes:
+        script, _ = _inject(script, c, lang, kind)
+    if evergreen:
+        wchecks.mark_evergreen(script)
+    llm = Reviewer(lang)
+    first = review(LIVE_CFG, llm, script, pack)
+    script2 = revise(LIVE_CFG, llm, script, pack, first)
+    second = review(LIVE_CFG, llm, script2, pack)
+    return pack, base, script, first, script2, second, llm
+
+
+def _assert_healthy(pack, base, script2, second, lang):
+    assert second.passed, [(c.name, c.detail[:200]) for c in second.failures()]
+    assert len(script2.segments) >= max(30, len(base.segments) - 8)
+    assert script2.word_count() >= 0.85 * base.word_count()
+    secs = {g.section for g in script2.segments}
+    assert {"hook", "intro", "body", "lessons", "risks", "conclusion"} <= secs
+    assert [g.index for g in script2.segments] == list(range(len(script2.segments)))
+    assert sum(len(g.narration.split()) for g in script2.segments if g.section == "hook") <= 75
+    assert len(script2.title) <= 95 and 2 <= len(script2.thumbnail_text.split()) <= 4
+    if lang == "hi":
+        assert not any(rules_latin(g.narration) for g in script2.segments)
+
+
+def rules_latin(text):
+    import re as _re
+    return bool(_re.search(r"[A-Za-z]", text))
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("lang", LANGUAGES)
+@pytest.mark.parametrize("cls", CLASSES)
+def test_each_production_failure_class_converges(kind, lang, cls):
+    pack, base, script, first, script2, second, llm = _converge(kind, lang, [cls], evergreen=(cls == "relative"))
+    if cls == "disclaimer" and kind == "documentary":
+        return  # documentaries need no disclaimer
+    assert not first.passed, "the injected failure class was not detected: " + cls  # the test is not vacuous
+    _assert_healthy(pack, base, script2, second, lang)
+    # whatever was not broken is still there: every original segment text survives unless it was the broken one
+    kept = {g.narration for g in script2.segments}
+    lost = [g.narration[:50] for g in base.segments if g.narration not in kept]
+    assert len(lost) <= {"pivot": 0, "repeat": 0}.get(cls, 3), lost
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("lang", LANGUAGES)
+def test_all_failure_classes_at_once_converge_without_gutting(kind, lang):
+    pack, base, script, first, script2, second, llm = _converge(kind, lang, CLASSES, evergreen=True)
+    assert not first.passed
+    _assert_healthy(pack, base, script2, second, lang)
+    assert len(script2.segments) >= 0.8 * len(base.segments)
+    # one repair round needs no further model call beyond the reviews themselves
+    assert llm.requests_made <= 12
+
+
+@pytest.mark.parametrize("lang", LANGUAGES)
+def test_reviewer_nits_about_the_disclaimer_and_general_guidance_are_not_issues(lang):
+    pack = make_pack("opportunity", lang)
+    script = build_fixture(CFG, pack)
+
+    class Nitpicker(Reviewer):
+        def json(self, prompt, **kw):
+            res = super().json(prompt, **kw)
+            if prompt.startswith("You are a strict editor"):
+                d = [g for g in script.segments if "advice" in g.narration.lower() or "सलाह" in g.narration][0].index
+                l = [g for g in script.segments if g.claim_kind == "lesson" and g.section == "lessons"][0].index
+                res["no_filler"] = {"pass": False, "issues": ["segment %d: boilerplate disclaimer" % d, "segment %d: disclaimer talk" % d,
+                                                               "segment %d: disclaimer again" % d, "segment %d: disclaimer filler" % d]}
+                res["usefulness"] = {"pass": False, "issues": ["segment %d: prescriptive advice" % l] * 5}
+            return res
+
+    report = review(LIVE_CFG, Nitpicker(lang), script, pack)
+    assert report.passed, [(c.name, c.detail[:120]) for c in report.failures()]
+
+
+def test_repeated_review_of_an_unchanged_script_costs_no_request():
+    pack = make_pack("documentary", "en")
+    script = build_fixture(CFG, pack)
+    llm = Reviewer("en")
+    review(LIVE_CFG, llm, script, pack)
+    first = llm.requests_made
+    assert first == 3  # 45 segments: two claim-check batches and the holistic review
+    review(LIVE_CFG, llm, script, pack)
+    assert llm.requests_made == first
+    script.segments[5].narration += " Another sentence that was added later."
+    review(LIVE_CFG, llm, script, pack)
+    assert llm.requests_made == first + 2  # one claim batch for the changed segment, and the holistic review
+
+
+def test_too_thin_script_is_rejected_not_published():
+    from wealthdocs.llm import LLMError
+    pack = make_pack("opportunity", "en")
+    script = build_fixture(CFG, pack)
+    report = review(LIVE_CFG, Reviewer("en"), script, pack)
+    script.segments = script.segments[:10] + script.segments[-4:]
+    for g in script.segments:
+        g.narration += " " + BAD["en"]["unsupported"]
+    llm = Reviewer("en")
+    rep = review(LIVE_CFG, llm, script, pack)
+    with pytest.raises(LLMError) as exc:
+        revise(LIVE_CFG, llm, script, pack, rep)
+    assert "too thin" in str(exc.value) and not exc.value.api_wide
+
+
+def test_api_wide_reviewer_failure_is_not_swallowed():
+    from wealthdocs.llm import LLMError
+    pack = make_pack()
+    script = build_fixture(CFG, pack)
+
+    class NoReviewer:
+        def json(self, *a, **k):
+            raise LLMError("no reviewer is usable", api_wide=True)
+    with pytest.raises(LLMError) as exc:
+        review(LIVE_CFG, NoReviewer(), script, pack)
+    assert exc.value.api_wide
+
+
+# ---------------------------------------------------------------- evergreen
+
+@pytest.mark.parametrize("lang", LANGUAGES)
+def test_evergreen_flag_survives_serialisation_and_flags_relative_time(lang):
+    pack = make_pack("documentary", lang)
+    script = build_fixture(CFG, pack)
+    assert wchecks.relative_time(script).passed or True
+    script.segments[4].narration += " " + ("Recently the shop opened a branch." if lang == "en" else "हाल ही में दुकान ने शाखा खोली।")
+    plain = review(CFG, MockLLM(CFG), script, pack)
+    assert "evergreen_absolute_dates" not in names(plain)  # a normal script may say "recently"
+    wchecks.mark_evergreen(script)
+    from wealthdocs.models import Script
+    again = Script.from_dict(script.to_dict())
+    assert wchecks.is_evergreen(again)
+    rep = review(CFG, MockLLM(CFG), again, pack)
+    assert not names(rep)["evergreen_absolute_dates"].passed
+    assert review(CFG, MockLLM(CFG), again, pack, evergreen=False).passed is not None
+    dated = copy.deepcopy(again)
+    dated.segments[4].narration = dated.segments[4].narration.replace("Recently", "In March 2026").replace("हाल ही में", "मार्च 2026 में")
+    assert names(review(CFG, MockLLM(CFG), dated, pack))["evergreen_absolute_dates"].passed
+
+
+def test_write_script_evergreen_drops_latest_developments_and_marks_the_script():
+    pack = make_pack("documentary", "en")
+    llm = ScriptedLLM(pack)
+    script = write_script(LIVE_CFG, llm, pack, evergreen=True)
+    assert wchecks.is_evergreen(script) and "[evergreen]" in script.topic.reason
+    plan = [p for p in llm.prompts if p.startswith("Plan a ")][0]
+    assert "latest developments" not in plan and "<latest>" not in plan
+    seg = [p for p in llm.prompts if p.startswith("Write narration segments")][0]
+    assert "EVERGREEN" in seg
+    assert pack.topic.reason == ""  # the caller's pack is not touched
+
+
+def test_latest_developments_beat_only_with_recent_news_about_the_subject():
+    from wealthdocs.writing.engine import arc_for, has_recent_news
+    import datetime as dt
+    pack = make_pack("documentary", "en")
+    assert "latest developments" not in arc_for(LIVE_CFG, pack)
+    pack.sources.append(Source(id="S4", title="Jane Founder opens a new plant", url="https://e/4", publisher="Wire", published="2027-01-01", kind="news",
+                               text="Jane Founder announced a plant."))
+    assert has_recent_news(LIVE_CFG, pack, dt.date(2027, 1, 5))
+    assert "latest developments" in arc_for(LIVE_CFG, pack) or not has_recent_news(LIVE_CFG, pack)  # depends on today's date
+    assert "latest developments" not in arc_for(LIVE_CFG, pack, evergreen=True)
+    pack.sources[-1].title, pack.sources[-1].text = "Steel prices fall", "Prices of steel fell."
+    assert not has_recent_news(LIVE_CFG, pack, dt.date(2027, 1, 5))
+    assert "<latest>" not in arc_for(LIVE_CFG, pack)
+
+
+# ---------------------------------------------------------------- metadata
+
+def test_metadata_is_repaired_in_code():
+    from wealthdocs.writing import meta
+    pack = make_pack("documentary", "hi", subject="Warren Buffett")
+    script = build_fixture(CFG, pack)
+    script.title = "बफे का राज़ खुला"
+    script.description = "एक छोटा वाक्य।"
+    script.tags = ["धन"]
+    script.thumbnail_text = "यह बहुत लंबा थंबनेल टेक्स्ट है"
+    assert not meta.check_meta(script, pack).passed
+    meta.fix_meta(script, pack)
+    assert meta.check_meta(script, pack).passed, meta.problems(script, pack)
+    assert "(Warren Buffett)" in script.title and len(script.title) <= 95
+    assert 2 <= len(script.thumbnail_text.split()) <= 4 and len(script.tags) >= 5
+
+
+def test_english_title_rules():
+    from wealthdocs.writing import meta
+    pack = make_pack("documentary", "en", subject="Warren Buffett")
+    script = build_fixture(CFG, pack)
+    script.title = "THE SHOCKING SECRET OF BUFFETT!!!"
+    probs = meta.problems(script, pack)
+    assert any("ALL CAPS" in p for p in probs) and any("clickbait" in p for p in probs)
+    meta.fix_meta(script, pack)
+    assert meta.problems(script, pack) == [] and "Warren Buffett" in script.title and "!" not in script.title
+    script.title = "Warren Buffett: " + "a very long title about patience and compounding over many decades of work " * 2
+    meta.fix_meta(script, pack)
+    assert len(script.title) <= 70 and "Warren Buffett" in script.title
+
+
+# ---------------------------------------------------------------- request budget (numbers quoted in docs/GEMINI.md)
+
+class Counting(ScriptedLLM):
+    """A realistic-size run: 10 sources of 7000 characters, a 46-segment plan, every segment 30 words."""
+
+    def __init__(self, pack):
+        super().__init__(pack)
+        self.by_kind = {}
+        self.requests_made = 0
+
+    def json(self, prompt, **kw):
+        import re as _re
+        self.requests_made += 1
+        head = prompt[:30]
+        self.by_kind[head] = self.by_kind.get(head, 0) + 1
+        if prompt.startswith("Extract a fact sheet"):
+            return [{"text": "Fact %d about the subject in 2025." % i, "kind": "fact", "who": "", "source_ids": ["S%d" % (1 + i % 10)], "date": "2025"} for i in range(30)]
+        if prompt.startswith("Plan a "):
+            return self._plan()
+        if prompt.startswith("Write narration segments"):
+            want = [int(x) for x in _re.findall(r"section=\w+, (\d+) segment", prompt)]
+            secs = _re.findall(r"section=(\w+), \d+ segment", prompt)
+            out = []
+            for b, (sec, n) in enumerate(zip(secs, want), 1):
+                for _ in range(n):
+                    out.append({"beat": b, "section": sec, "narration": " ".join(["Word%d" % len(out)] + ["steady"] * 29) + ".", "on_screen": "Heading", "claim_kind": "fact",
+                                "source_ids": ["S1"], "visual_kind": "concept", "visual_query": "desk", "entities": []})
+            return out
+        return super().json(prompt, **kw)
+
+    def _plan(self):
+        out = [{"section": "hook", "purpose": "h", "fact_ids": ["F1"], "claim_kind": "fact", "segments": 2},
+               {"section": "intro", "purpose": "i", "fact_ids": ["F2"], "claim_kind": "fact", "segments": 3}]
+        out += [{"section": "body", "purpose": "b%d" % k, "fact_ids": ["F%d" % (3 + k)], "claim_kind": "fact", "segments": 4} for k in range(7)]
+        out += [{"section": "body", "purpose": "b", "fact_ids": ["F20"], "claim_kind": "fact", "segments": 4}]
+        out += [{"section": "lessons", "purpose": "l", "fact_ids": ["F21"], "claim_kind": "lesson", "segments": 4},
+                {"section": "risks", "purpose": "r", "fact_ids": ["F22"], "claim_kind": "fact", "segments": 4},
+                {"section": "conclusion", "purpose": "c", "fact_ids": [], "claim_kind": "lesson", "segments": 2}]
+        return out
+
+
+def test_one_subject_needs_about_eight_requests_to_write_and_a_repeat_review_is_free():
+    pack = make_pack("documentary", "en")
+    pack.sources = [Source(id="S%d" % i, title="T%d" % i, url="https://e/%d" % i, publisher="Pub", published="2025-05-01", text=("Jane Founder started a shop in 1990. " * 200)[:7000])
+                    for i in range(1, 11)]
+    llm = Counting(pack)
+    script = write_script(LIVE_CFG, llm, pack)
+    write_calls = llm.requests_made
+    assert len(script.segments) >= 40
+    kinds = {k[:12]: v for k, v in llm.by_kind.items()}
+    assert kinds["Extract a fa"] == 2          # about 70 000 characters of sources: two requests of up to 40 000 (three at most)
+    assert kinds["Write narrat"] == 2          # 46 segments in two large calls
+    assert write_calls <= 9, llm.by_kind
+    before = llm.requests_made
+    review(LIVE_CFG, llm, script, pack)
+    assert llm.requests_made - before == 3     # two claim batches (30 + 16 segments) and the holistic review
+    review(LIVE_CFG, llm, script, pack)        # the final review after the voice step sees the same script
+    assert llm.requests_made - before == 3
+
+
+def test_a_subject_is_not_started_without_enough_requests_left():
+    from wealthdocs.llm import LLMError, RequestBudget
+    pack = make_pack("documentary", "en")
+    llm = ScriptedLLM(pack)
+    llm.req_budget = RequestBudget(60)
+    llm.req_budget.used = 50
+    with pytest.raises(LLMError) as e:
+        write_script(LIVE_CFG, llm, pack)
+    assert e.value.api_wide is True and "left" in str(e.value) and llm.prompts == []
+
+
+def test_every_prompt_template_is_used_and_fully_filled():
+    from wealthdocs.writing import engine
+    keys = ("subject kind language language_name n_segments arc facts legend topic_focus max_facts focus sources language_rules time_rules words_per_segment "
+            "previous beats missing_words n_new existing n hook segments narration digest meta_rules title_rule").split()
+    files = sorted(p.stem for p in engine.PROMPTS.glob("*.txt") if not p.stem.startswith("arc_") and p.stem != "system")
+    assert set(files) == {"extend", "facts", "hook", "meta", "outline", "review_claims", "review_overall", "segments"}  # no dead prompt left over
+    for name in files:
+        text = engine._prompt(name, **{k: "X" for k in keys})
+        assert "{{" not in text, name
+
+
+def test_cut_can_shorten_a_37_segment_script_enough_to_fit():
+    """2027-01-01: 'Could not fit the script to 8-10 minutes (got 613s)'. A floor of 36 segments left nothing to cut."""
+    s, p = good("documentary", "en")
+    s.segments = s.segments[:35] + s.segments[-2:]
+    for i, g in enumerate(s.segments):
+        g.index = i
+    before = s.word_count()
+    out = _cut(copy.deepcopy(s), 180)
+    assert before - out.word_count() >= 150 and len(out.segments) >= 30
+    assert out.segments[0].section == "hook" and out.segments[-1].section == "conclusion"

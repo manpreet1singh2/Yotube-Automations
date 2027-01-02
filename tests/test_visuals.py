@@ -22,6 +22,12 @@ def cfg():
     return load(mock=True)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_openverse(monkeypatch):
+    """Tests never call the real Openverse (anonymous use is capped at 10 searches a day)."""
+    monkeypatch.setattr(gmod, "Openverse", lambda *a, **k: None)
+
+
 def _white_bbox(path):
     im = Image.open(path).convert("RGB")
     mask = im.point(lambda v: 255 if v >= 244 else 0).convert("L")

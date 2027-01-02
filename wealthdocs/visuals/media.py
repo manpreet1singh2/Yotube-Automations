@@ -85,6 +85,17 @@ def is_mp4(path: Path) -> bool:
         return False
 
 
+def is_video(path: Path) -> bool:
+    """True for a WebM/Matroska (EBML), Ogg or MP4 file of plausible size (an HTML error page returns False)."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(32)
+        big = path.stat().st_size > 20_000
+    except OSError:
+        return False
+    return big and (head[:4] == b"\x1a\x45\xdf\xa3" or head[:4] == b"OggS" or b"ftyp" in head)
+
+
 def sniff_image(path: Path) -> str:
     """'jpeg' | 'png' | 'webp' | '' from the first bytes (an HTML error page saved as .jpg returns '')."""
     try:

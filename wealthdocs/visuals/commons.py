@@ -1,12 +1,15 @@
 """Wikimedia Commons provider (MediaWiki API, no key) and the licence filter."""
 from __future__ import annotations
 
+import hashlib
 import html
+import json
 import logging
 import re
 import time
 import unicodedata
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import requests
@@ -122,6 +125,9 @@ class Candidate:
     lead: bool = False
     key: str = ""
     extra: Dict[str, Any] = field(default_factory=dict)
+    provider: str = "commons"  # commons | openverse
+    media: str = "image"  # image | video
+    duration: float = 0.0  # videos only
 
 
 def _year(text: str) -> int:
@@ -186,6 +192,119 @@ def evaluate(info: Dict[str, Any], allowed: Iterable[str]) -> Tuple[Optional[Can
     return cand, ""
 
 
+# --- video files -------------------------------------------------------------------
+
+VIDEO_MIME = {"video/webm", "video/ogg", "application/ogg", "video/mp4"}
+MIN_VIDEO_SECONDS = 4.0
+MIN_VIDEO_HEIGHT = 720
+CLIP_SECONDS = 12.0  # only the first seconds of a clip are ever used: fetch just that
+MAX_CLIP_BYTES = 60_000_000
+# Metadata that marks footage that is not b-roll: screen recordings, slideshows, talking heads, burned-in text.
+BAD_VIDEO_RE = re.compile(
+    r"\b(screen ?(?:cast|recording|capture)s?|slide ?shows?|slides?|lectures?|presentations?|talks?|webinars?|"
+    r"tutorials?|how to|interviews?|press conferences?|speech(?:es)?|keynotes?|debates?|panel|podcast|"
+    r"subtitles?|captions?|hardcoded|hard-coded|burned[- ]in|lyrics|karaoke|trailers?|advertisements?|commercials?|"
+    r"logos?|intro|outro|title cards?|animations?|animated|simulations?|renders?|rendering|cgi|gifs?|"
+    r"powerpoint|infographics?|explainers?|documentary film|news broadcast|livestream|stream|gameplay|"
+    r"video games?|let's play|lets play|vlogs?|selfie|webcam|security camera|cctv|dashcam|"
+    r"ceo|founder|chairman|president|minister|billionaire|politician|senator|governor|mayor|actor|actress|singer|"
+    r"portrait|celebrity)\b", re.I)
+PERSON_ROLE_RE = re.compile(r"\b(ceo|founder|chairman|president|minister|billionaire|politician|senator|governor|mayor|actor|"
+                            r"actress|singer|portrait|celebrity|wearing|posing|poses|smiling)\b", re.I)
+BAD_VIDEO_CATS_RE = re.compile(
+    r"screencasts?|slideshows?|lectures?|videos? of people speaking|videos? with (?:hard-?coded )?subtitles|"
+    r"animations?|animated|computer[- ]generated|simulation|logo|gameplay|video games|talking head|"
+    r"presentations?|interviews?|press conferences?|webcam|vlogs?|trailers?", re.I)
+
+
+def _pick_derivative(ii: Dict[str, Any], duration: float, max_bytes: int) -> Optional[Dict[str, Any]]:
+    """Best transcoded derivative (or the source when it is small): >= 720p, <= 1080p, and the part we fetch
+    must fit ``max_bytes``. Returns {src,width,height,bandwidth,key} or None."""
+    best = None
+    for d in ii.get("derivatives") or []:
+        key = str(d.get("transcodekey") or "")
+        typ = str(d.get("type") or "").lower()
+        if key.endswith(".mpd") or "mpeg4.mov" in key or not (typ.startswith("video/webm") or typ.startswith("video/mp4")):
+            continue
+        w, h = int(d.get("width") or 0), int(d.get("height") or 0)
+        # derivative "width" is the frame width; 16:9 -> 1280 for 720p, 1920 for 1080p
+        if w < 1200 or w > 2000 or not d.get("src"):
+            continue
+        bw = int(d.get("bandwidth") or 0)
+        if bw <= 0:
+            bw = 6_000_000
+        fetch = min(duration, CLIP_SECONDS + 2) * bw / 8.0
+        if fetch > max_bytes:
+            continue
+        cand = {"src": d["src"], "width": w, "height": h or int(w * 9 / 16), "bandwidth": bw, "key": key}
+        # prefer 1080p, then 720p; among equals, the smaller bitrate
+        rank = (1 if w >= 1800 else 0, -bw)
+        if best is None or rank > best[0]:
+            best = (rank, cand)
+    if best:
+        return best[1]
+    size = int(ii.get("size") or 0)
+    mime = (ii.get("mime") or "").lower()
+    w = int(ii.get("width") or 0)
+    if ii.get("url") and 0 < size <= max_bytes and 1200 <= w <= 2000 and mime in ("video/webm", "video/mp4"):
+        return {"src": ii["url"], "width": w, "height": int(ii.get("height") or 0),
+                "bandwidth": int(size * 8 / max(duration, 1.0)), "key": "source"}
+    return None
+
+
+def evaluate_video(info: Dict[str, Any], allowed: Iterable[str], max_bytes: int = MAX_CLIP_BYTES) -> Tuple[Optional[Candidate], str]:
+    """Turn one videoinfo page into a Candidate (media="video"), or (None, reason). Pure: easy to test."""
+    title = info.get("title", "")
+    ii = (info.get("videoinfo") or info.get("imageinfo") or [{}])[0]
+    meta = ii.get("extmetadata") or {}
+
+    def val(key: str) -> str:
+        return strip_html((meta.get(key) or {}).get("value", ""))
+
+    short, terms = val("LicenseShortName"), val("UsageTerms")
+    if not license_ok(short, allowed, terms):
+        return None, f"licence '{short or 'unknown'}' not allowed"
+    if val("NonFree").lower() in ("true", "1", "yes"):
+        return None, "non-free flag"
+    if "trademark" in val("Restrictions").lower():
+        return None, "trademarked (restrictions)"
+    mime = (ii.get("mime") or "").lower()
+    if mime not in VIDEO_MIME:
+        return None, f"mime {mime}"
+    try:
+        duration = float(ii.get("duration") or 0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    if duration < MIN_VIDEO_SECONDS:
+        return None, f"too short ({duration:.1f}s)"
+    width, height = int(ii.get("width") or 0), int(ii.get("height") or 0)
+    if height < MIN_VIDEO_HEIGHT or width < height * 1.2:
+        return None, f"not landscape 720p ({width}x{height})"
+    name = title[5:] if title.startswith("File:") else title
+    desc = val("ImageDescription") or val("ObjectName") or name
+    cats = val("Categories")
+    m = BAD_VIDEO_RE.search(name + " " + desc)
+    if m:
+        return None, f"looks like '{m.group(0).lower()}'"
+    if BAD_VIDEO_CATS_RE.search(cats):
+        return None, "category marks it as not b-roll"
+    pick = _pick_derivative(ii, duration, max_bytes)
+    if not pick:
+        return None, "no 720p/1080p derivative small enough"
+    author = val("Artist") or val("Credit") or ""
+    if len(author) > 160:
+        author = author[:157].rstrip() + "..."
+    cand = Candidate(
+        title=title, page_url=ii.get("descriptionurl") or "https://commons.wikimedia.org/wiki/" + title.replace(" ", "_"),
+        image_url=pick["src"], width=pick["width"], height=pick["height"], mime=mime, author=author or "Unknown author",
+        license=short, license_url=val("LicenseUrl"), description=desc, categories=cats,
+        year=_year(val("DateTimeOriginal") or val("DateTime")), pageid=int(info.get("pageid") or 0),
+        media="video", duration=duration)
+    cand.key = "video:" + title
+    cand.extra.update({"bandwidth": pick["bandwidth"], "derivative": pick["key"], "source_size": int(ii.get("size") or 0)})
+    return cand, ""
+
+
 def name_matches(name: str, cand: Candidate) -> int:
     """0 = no relation, 1 = surname/last token only, 2 = every token of the name appears
     in title/description/categories, 3 = every token appears in the file title."""
@@ -234,13 +353,14 @@ class Client:
     """Small polite client: one request at a time, spacing, backoff on 429/5xx."""
 
     def __init__(self, session: Optional[requests.Session] = None, delay: float = 0.3, retries: int = 3,
-                 deadline: Optional[float] = None):
+                 deadline: Optional[float] = None, cache_dir: Optional[Any] = None):
         self.session = session or requests.Session()
         self.session.headers.update({"User-Agent": USER_AGENT, "Accept": "application/json"})
         self.delay = delay
         self.retries = retries
         self._last = 0.0
         self.deadline = deadline  # time.time() value after which every request fails fast
+        self.cache_dir = Path(cache_dir) if cache_dir else None  # on-disk cache of successful API answers
 
     def _wait(self) -> None:
         gap = time.time() - self._last
@@ -277,29 +397,66 @@ class Client:
                 wait = min(wait * 2, 20)
         raise RuntimeError(f"request failed ({last}): {url.split('?')[0]}")
 
+    def _cache_file(self, url: str, params: dict) -> Optional[Path]:
+        if not self.cache_dir:
+            return None
+        key = url + "?" + json.dumps(params, sort_keys=True, ensure_ascii=False)
+        return self.cache_dir / ("api_" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:20] + ".json")
+
+    def _cache_get(self, url: str, params: dict) -> Optional[dict]:
+        f = self._cache_file(url, params)
+        try:
+            if f is not None and f.exists():
+                data = json.loads(f.read_text(encoding="utf-8"))
+                return data if isinstance(data, dict) else None
+        except (OSError, ValueError):
+            pass
+        return None
+
+    def _cache_put(self, url: str, params: dict, data: dict) -> None:
+        f = self._cache_file(url, params)
+        try:
+            if f is not None:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+
     def api(self, url: str, params: dict) -> dict:
         """MediaWiki API call. API-level errors arrive as HTTP 200 with an ``error`` object (notably
         ``maxlag`` when the servers are busy): retry those after a pause instead of treating them as
         "no results"."""
         p = dict(params)
         p.update({"format": "json", "formatversion": "2", "maxlag": "10"})
+        cached = self._cache_get(url, p)
+        if cached is not None:
+            return cached
         for attempt in range(4):
             data = self.request(url, p).json()
             err = data.get("error") if isinstance(data, dict) else None
             if not err:
-                return data if isinstance(data, dict) else {}
+                data = data if isinstance(data, dict) else {}
+                self._cache_put(url, p, data)
+                return data
             code = str(err.get("code", "error")) if isinstance(err, dict) else "error"
-            busy_search = code == "cirrussearch-too-busy-error" and attempt < 1
+            busy_search = code == "cirrussearch-too-busy-error" and attempt < 2
             if (code in ("maxlag", "ratelimited", "readonly") and attempt < 3) or busy_search:
                 if self.deadline is not None and time.time() > self.deadline:
                     raise BudgetExceeded("time budget exhausted")
-                time.sleep(min(5.0 * (attempt + 1), 15.0))
+                time.sleep(2.0 * (attempt + 1) if busy_search else min(5.0 * (attempt + 1), 15.0))
                 continue
             if code.startswith("cirrussearch"):
                 raise SearchBusy(code)
             raise RuntimeError(f"API error {code}")
         raise RuntimeError("API error")
 
+
+VIDEOINFO = {
+    "prop": "videoinfo",
+    "viprop": "url|size|mime|extmetadata|derivatives",
+    "viextmetadatafilter": "LicenseShortName|LicenseUrl|UsageTerms|Artist|Credit|ImageDescription|ObjectName|"
+                           "Restrictions|NonFree|Categories|DateTimeOriginal|DateTime",
+}
 
 IMAGEINFO = {
     "prop": "imageinfo",
@@ -411,13 +568,24 @@ class Commons:
         self.rejected: List[Tuple[str, str]] = []
         self._cache: Dict[str, List[Candidate]] = {}
         self.qids: Dict[str, str] = {}
-        self.search_busy = 0  # consecutive 'search too busy' answers; after 3 searches are skipped
+        self.search_busy = 0  # consecutive 'search too busy' answers; after 3 searches pause for a while
+        self.busy_until = 0.0
         self.errors = 0  # lookups that failed outright (network down, API errors)
 
     # -- fetching ----------------------------------------------------------
+    def _busy(self) -> bool:
+        """Searches pause for 25 s after three 'too busy' answers in a row, then try again (it is a
+        momentary pool limit on Wikimedia's side, not an outage)."""
+        if self.search_busy >= 3:
+            self.search_busy = 0
+            self.busy_until = time.time() + 25.0
+        return time.time() < self.busy_until
+
     def _from_pages(self, pages: List[dict], tie: str = "search") -> List[Candidate]:
         out = []
         for page in pages:
+            if not isinstance(page, dict):
+                continue
             try:
                 if page.get("missing") or not page.get("imageinfo"):
                     continue
@@ -438,7 +606,7 @@ class Commons:
         return pages if isinstance(pages, list) else list(pages.values())
 
     def search(self, query: str, limit: int = 12, tie: str = "search") -> List[Candidate]:
-        if self.search_busy >= 3:
+        if self._busy():
             return []
         params = {"action": "query", "generator": "search", "gsrnamespace": "6",
                   "gsrsearch": f"{query} filetype:bitmap", "gsrlimit": str(limit)}
@@ -462,7 +630,7 @@ class Commons:
 
     def find_category(self, name: str, exact: bool) -> str:
         """Commons category for a name: exact title match for people, prefix match ("Omaha, Nebraska") otherwise."""
-        if self.search_busy >= 3:
+        if self._busy():
             return ""
         try:
             data = self.client.api(COMMONS_API, {"action": "query", "list": "search", "srnamespace": "14",
@@ -643,6 +811,97 @@ class Commons:
         good.sort(key=lambda c: -c.score)
         self._cache[ck] = good
         return good
+
+
+    def search_video(self, query: str, limit: int = 12, max_bytes: int = MAX_CLIP_BYTES) -> List[Candidate]:
+        if self._busy():
+            return []
+        params = {"action": "query", "generator": "search", "gsrnamespace": "6",
+                  "gsrsearch": f"{query} filetype:video", "gsrlimit": str(limit)}
+        params.update(VIDEOINFO)
+        out: List[Candidate] = []
+        try:
+            pages = self._pages(params)
+        except SearchBusy:
+            self.search_busy += 1
+            return []
+        self.search_busy = 0
+        for page in pages:
+            if not isinstance(page, dict):
+                continue
+            try:
+                if page.get("missing") or not (page.get("videoinfo") or page.get("imageinfo")):
+                    continue
+                cand, why = evaluate_video(page, self.allowed, max_bytes)
+            except Exception as exc:  # malformed metadata must never stop a run
+                self.rejected.append((str(page.get("title", "?")), f"malformed: {type(exc).__name__}"))
+                continue
+            if cand is None:
+                self.rejected.append((page.get("title", "?"), why))
+            else:
+                cand.tie = "search"
+                out.append(cand)
+        return out
+
+    def for_video(self, query: str, known: Iterable[str] = (), max_bytes: int = MAX_CLIP_BYTES) -> List[Candidate]:
+        """Moving b-roll for an industry/concept/place phrase. Strict like ``for_query``: every informative word
+        of the (possibly shortened) query must be in title/description/categories, and the title must carry one;
+        files naming a person who is not in the query are refused (b-roll must be generic)."""
+        ck = "v|" + query
+        if ck in self._cache:
+            return self._cache[ck]
+        words = [w for w in query.split() if len(tokens(w)) > 0]
+        variants = [query]
+        if len(words) >= 3:
+            variants.append(" ".join(words[1:]))
+        good: List[Candidate] = []
+        seen = set()
+        try:
+            for q in variants:
+                for c in self.search_video(q, max_bytes=max_bytes):
+                    if c.key in seen:
+                        continue
+                    rel = query_relevance(q, c)
+                    in_title = " " + norm(c.title[5:]) + " "
+                    title_hit = any((" " + w + " ") in in_title or (" " + w.rstrip("s") + " ") in in_title
+                                    for w in tokens(q))
+                    if rel < 0.99 or not title_hit:
+                        self.rejected.append((c.title, f"video relevance {rel:.2f}"))
+                        continue
+                    seen.add(c.key)
+                    c.score = rel * 10 + (3 if c.height >= 1000 else 1) + min(c.duration, 20) / 10.0
+                    good.append(c)
+                if good:
+                    break
+        except Exception as exc:
+            self.errors += 1
+            log.warning("Commons video lookup failed for %r: %s", query, exc)
+        good.sort(key=lambda c: -c.score)
+        self._cache[ck] = good
+        return good
+
+    def download_video(self, cand: Candidate, dest: "Path", max_bytes: int = MAX_CLIP_BYTES) -> "Path":  # noqa: F821
+        """Fetch the first seconds of a derivative (HTTP Range) or the whole file when it is short. The
+        result may be cut mid-stream: ``collect`` remuxes it into a clean clip."""
+        bw = int(cand.extra.get("bandwidth") or 6_000_000)
+        want = int((CLIP_SECONDS + 2) * bw / 8.0 * 1.25) + 400_000
+        partial = cand.duration > CLIP_SECONDS + 3
+        limit = min(want, max_bytes) if partial else max_bytes
+        headers = {"Range": f"bytes=0-{limit - 1}"} if partial else None
+        resp = self.client.request(cand.image_url, stream=True, headers=headers)
+        total = int(resp.headers.get("Content-Length") or 0)
+        if not partial and total > max_bytes:
+            raise RuntimeError("video too large")
+        written = 0
+        with open(dest, "wb") as fh:
+            for chunk in resp.iter_content(1 << 16):
+                written += len(chunk)
+                if written > limit:
+                    fh.write(chunk[: len(chunk) - (written - limit)])
+                    break
+                fh.write(chunk)
+        cand.extra["complete"] = not partial
+        return dest
 
     def download(self, cand: Candidate, dest: "Path") -> "Path":  # noqa: F821
         resp = self.client.request(cand.image_url, stream=True)

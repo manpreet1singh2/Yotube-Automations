@@ -18,6 +18,7 @@ from PIL import Image, ImageDraw, ImageFont
 from ..models import Script, Segment, VisualAsset
 from . import cards, cards_more, media, relevance
 from .commons import BudgetExceeded, Candidate, Client, Commons
+from .openverse import Openverse
 from .stock import Pexels, Pixabay, StockItem
 
 log = logging.getLogger("wealthdocs.visuals")
@@ -25,6 +26,8 @@ log = logging.getLogger("wealthdocs.visuals")
 ENTITY_KINDS = ("person", "company", "place", "event")
 QUERY_KINDS = ("industry", "concept", "place", "event", "company")
 STOCK_KINDS = ("industry", "concept", "place")
+BROLL_KINDS = ("industry", "concept", "place", "event", "company")  # never person / stat / title
+MOTION_FIRST_KINDS = ("industry", "concept")  # generic subjects: a clip beats a photo; others lead with a tied photo
 DATA_CARD_TYPES = ("stat", "bullets", "timeline", "lesson", "risk", "comparison", "chart")
 DEFAULT_BUDGET = 720.0  # seconds for the whole gather() call
 
@@ -67,9 +70,31 @@ class _Run:
         self.budget = float(DEFAULT_BUDGET if budget is None else budget)
         self.deadline = self.t0 + self.budget
         self.online = not cfg.mock
-        providers = list(cfg.get("visuals.providers", ["commons", "pexels", "pixabay", "generated"]))
-        self.client: Optional[Client] = Client(deadline=self.deadline) if self.online else None
         allowed = cfg.get("visuals.allowed_licenses", ["Public domain", "CC0", "CC BY"])
+        providers = list(cfg.get("visuals.providers", ["commons", "pexels", "pixabay", "generated"]))
+        api_cache = self.cache if cfg.get("visuals.api_cache", False) else None  # on-disk cache of API answers
+        self.client: Optional[Client] = Client(deadline=self.deadline, cache_dir=api_cache, delay=0.5) if self.online else None
+        vcfg = cfg.get("visuals.video", {}) or {}
+        self.video_enabled = self.online and "commons_video" in providers and vcfg.get("enabled", True)
+        self.clip_cap = int(float(vcfg.get("max_clip_mb", 60)) * 1_000_000)
+        self.video_total_cap = int(float(vcfg.get("max_total_mb", 300)) * 1_000_000)
+        self.max_clips = int(vcfg.get("max_clips", 12))
+        self.clip_seconds = float(vcfg.get("clip_seconds", 12))
+        self.video_bytes = 0
+        self.video_count = 0
+        self.known_video: Set[str] = set()
+        self.ov = None
+        ocfg = cfg.get("visuals.openverse", {}) or {}
+        if self.online and "openverse" in providers and ocfg.get("enabled", True):
+            try:
+                self.ov = Openverse(allowed, Client(deadline=self.deadline, retries=0, delay=0.5, cache_dir=None),
+                                    cfg.secret("OPENVERSE_CLIENT_ID") or "", cfg.secret("OPENVERSE_CLIENT_SECRET") or "",
+                                    sources=ocfg.get("sources") or None, max_queries=int(ocfg.get("max_queries", 40)),
+                                    anon_max_queries=int(ocfg.get("anonymous_max_queries", 8)),
+                                    cache_dir=self.cache if api_cache else None,
+                                    min_width=int(ocfg.get("min_width", 1600)))
+            except Exception as exc:
+                log.warning("Openverse disabled: %s", exc)
         self.commons = None
         if self.online and "commons" in providers:
             try:
@@ -89,6 +114,14 @@ class _Run:
     def out_of_time(self) -> bool:
         return time.time() > self.deadline
 
+    def time_left(self) -> float:
+        return self.deadline - time.time()
+
+    def extras_ok(self) -> bool:
+        """Optional extra lookups (clips, Openverse) stop when a quarter of the budget is left, so the cards
+        that guarantee completion always have time."""
+        return self.time_left() > 0.25 * self.budget
+
     def commons_alive(self) -> bool:
         return bool(self.commons) and not self.out_of_time() and getattr(self.commons, "errors", 0) < 8
 
@@ -100,8 +133,8 @@ class _Run:
         self.uses[key] = (c + 1, pos)
 
     def cap(self) -> int:
-        """A picture may appear at most twice, three times only when the pool is tiny."""
-        return 2 if len(self.known) >= 8 else 3
+        """A picture may appear at most twice in a film (a tiny pool gets cards, never a third showing)."""
+        return 2
 
     # --- downloads -----------------------------------------------------------
     def _download(self, key: str, ext: str, fetch) -> Optional[Path]:
@@ -121,7 +154,7 @@ class _Run:
             return None
         return dest
 
-    def _fetch_valid_image(self, key: str, ext: str, fetch, strict: bool) -> Optional[Path]:
+    def _fetch_valid_image(self, key: str, ext: str, fetch, strict: bool, min_width: int = 0) -> Optional[Path]:
         """Download (or reuse the cache), then verify it is really a decodable picture. A corrupt cache
         file is deleted and fetched once more."""
         for attempt in range(2):
@@ -133,6 +166,8 @@ class _Run:
                     raise ValueError("not an image (HTML error page or truncated download)")
                 im = media.open_rgb(path)
                 problem = media.quality_problem(im) if strict else ""
+                if not problem and min_width and im.width < min_width:
+                    problem = "only %d px wide" % im.width
                 if problem:
                     log.info("skip %s: %s", key, problem)
                     self.bad.add(key)
@@ -204,13 +239,16 @@ class _Run:
         if src is None or not src.exists():
             ext = ".png" if cand.mime == "image/png" else ".jpg"
             strict = seg.visual_kind != "person"
-            src = self._fetch_valid_image("commons:" + cand.key, ext,
-                                          lambda dest: self.commons.download(cand, dest), strict)
+            prov = self.ov if cand.provider == "openverse" else self.commons
+            src = self._fetch_valid_image(cand.provider + ":" + cand.key, ext,
+                                          lambda dest: prov.download(cand, dest), strict,
+                                          min_width=self.ov.min_width if cand.provider == "openverse" and self.ov else 0)
             if src is None:
                 self.bad.add(cand.key)
                 return None
             self.sources[cand.key] = src
-        out = self._name(seg, n, "_commons.jpg" if variant == "full" else f"_commons_{variant}.jpg")
+        tag = cand.provider or "commons"
+        out = self._name(seg, n, f"_{tag}.jpg" if variant == "full" else f"_{tag}_{variant}.jpg")
         try:
             media.compose(src, out, variant)
             if variant == "full":
@@ -221,7 +259,98 @@ class _Run:
         self.info[str(out)] = relevance.info_for(cand)
         return VisualAsset(segment=seg.index, path=str(out), media="image", width=media.W, height=media.H,
                            description=cand.description[:200], author=cand.author, license=cand.license,
-                           license_url=cand.license_url, source_url=cand.page_url, provider="commons")
+                           license_url=cand.license_url, source_url=cand.page_url, provider=cand.provider or "commons")
+
+    # --- Openverse photos -----------------------------------------------------------
+    def ov_candidates(self, seg: Segment) -> List[Candidate]:
+        """Openverse b-roll for generic subjects only (never a named person). Strict query match."""
+        if self.ov is None or not self.ov.alive or seg.visual_kind not in BROLL_KINDS or not self.extras_ok():
+            return []
+        q = seg.visual_query.strip()
+        informative = [w for w in q.split() if len(w) > 2]
+        if len(informative) < 2 and seg.visual_kind != "industry":
+            return []
+        try:
+            cands = self.ov.for_query(q)
+        except BudgetExceeded:
+            return []
+        except Exception as exc:
+            log.info("Openverse lookup failed: %s", exc)
+            return []
+        out = []
+        for c in cands:
+            ok, _why, _risk = relevance.matches(seg, self.script, relevance.info_for(c), "openverse")
+            if ok and c.key not in self.bad:
+                out.append(c)
+                self.known.add(c.key)
+        return out
+
+    # --- Commons video ----------------------------------------------------------------
+    def video_candidates(self, seg: Segment) -> List[Candidate]:
+        if not (self.video_enabled and self.commons_alive() and hasattr(self.commons, "for_video")) \
+                or seg.visual_kind not in BROLL_KINDS or not self.extras_ok():
+            return []
+        if self.video_count >= self.max_clips or self.video_bytes >= self.video_total_cap:
+            return []
+        q = seg.visual_query.strip()
+        informative = [w for w in q.split() if len(w) > 2]
+        if len(informative) < 2 and seg.visual_kind != "industry":
+            return []
+        try:
+            cands = self.commons.for_video(q, max_bytes=self.clip_cap)
+        except BudgetExceeded:
+            return []
+        except Exception as exc:
+            log.info("video lookup failed: %s", exc)
+            return []
+        out = []
+        for c in cands:
+            ok, _why, _risk = relevance.matches(seg, self.script, relevance.info_for(c))
+            if ok and c.key not in self.bad:
+                out.append(c)
+                self.known_video.add(c.key)
+        return out
+
+    def pick_clips(self, cands: List[Candidate], n: int, pos: int) -> List[Candidate]:
+        cap = 1 if len(self.known_video) >= 4 else 2  # a clip may be shown twice only when few exist
+        usable = [c for c in cands if self.uses.get(c.key, (0, -99))[0] < cap]
+        fresh = [c for c in usable if c.key not in self.uses]
+        old = [c for c in usable if c.key in self.uses and pos - self.uses[c.key][1] >= 5]
+        return (fresh + old)[:max(0, n)]
+
+    def clip_asset(self, seg: Segment, cand: Candidate, n: int) -> Optional[VisualAsset]:
+        """Download the first seconds of a Commons video derivative, cut it into a clean muted clip and check
+        that it decodes. Returns None (and remembers the failure) for anything unusable."""
+        if self.video_count >= self.max_clips or self.video_bytes >= self.video_total_cap or self.out_of_time():
+            return None
+        ext = ".mp4" if str(cand.extra.get("derivative", "")).endswith(".mp4") else ".webm"
+        raw = self._download("video:" + cand.key, ext,
+                             lambda dest: self.commons.download_video(cand, dest, self.clip_cap))
+        if raw is None:
+            self.bad.add(cand.key)
+            return None
+        try:
+            size = raw.stat().st_size
+            if size > self.clip_cap or not media.is_video(raw):
+                raise ValueError("not a playable video (HTML page, truncated or oversize file)")
+            if self.video_bytes + size > self.video_total_cap:
+                return None
+            final = self._name(seg, n, "_commons" + ext)
+            info = _cut_clip(raw, final, self.clip_seconds, complete=cand.duration <= self.clip_seconds + 3)
+            if info is None:
+                raise ValueError("clip does not decode")
+        except Exception as exc:
+            log.info("skip clip %s: %s", cand.title, exc)
+            _rm(raw)
+            self.bad.add(cand.key)
+            return None
+        self.video_bytes += size
+        self.video_count += 1
+        self.info[str(final)] = relevance.info_for(cand)
+        return VisualAsset(segment=seg.index, path=str(final), media="video", width=info["width"], height=info["height"],
+                           duration=info["duration"], description=cand.description[:200], author=cand.author,
+                           license=cand.license, license_url=cand.license_url, source_url=cand.page_url,
+                           provider="commons")
 
     # --- stock -----------------------------------------------------------------
     def stock_assets(self, seg: Segment, n: int, pos: int) -> List[VisualAsset]:
@@ -345,6 +474,32 @@ def _plain_card(out: Path, text: str) -> None:
     im.save(out, "PNG")
 
 
+def _cut_clip(raw: Path, final: Path, seconds: float, complete: bool) -> Optional[Dict[str, float]]:
+    """Remux the first ``seconds`` of ``raw`` into ``final`` (stream copy, audio dropped). Works on files cut off
+    mid-stream. Returns {width,height,duration} when the result decodes, else None. Without ffmpeg only a
+    complete file can be kept as it is."""
+    try:
+        from ..video import tools
+    except Exception:
+        tools = None
+    if tools is not None:
+        try:
+            tools.run(["-y", "-i", str(raw), "-t", "%.2f" % seconds, "-an", "-c:v", "copy", str(final)],
+                      timeout=120, check=False)
+            info = tools.probe(str(final))
+            v = info.get("video")
+            if v and v["width"] >= 1200 and info["duration"] >= 3.5 and tools.decodes(final, 1.0):
+                return {"width": int(v["width"]), "height": int(v["height"]), "duration": float(info["duration"])}
+        except Exception as exc:
+            log.info("clip remux failed: %s", exc)
+        _rm(final)
+        return None
+    if complete and media.is_video(raw):
+        final.write_bytes(raw.read_bytes())
+        return {"width": 1280, "height": 720, "duration": seconds}
+    return None
+
+
 def _save_stream(client: Client, url: str, dest: Path) -> None:
     resp = client.request(url, stream=True)
     size = int(resp.headers.get("Content-Length") or 0)
@@ -364,7 +519,7 @@ def asset_ok(a: VisualAsset) -> bool:
     try:
         p = Path(a.path)
         if a.media == "video":
-            return media.is_mp4(p)
+            return media.is_video(p)
         with Image.open(p) as im:
             im.verify()
         with Image.open(p) as im:
@@ -373,37 +528,66 @@ def asset_ok(a: VisualAsset) -> bool:
         return False
 
 
+def _interleave(first: list, second: list) -> list:
+    out = []
+    for i in range(max(len(first), len(second))):
+        if i < len(first):
+            out.append(first[i])
+        if i < len(second):
+            out.append(second[i])
+    return out
+
+
 def _segment(run: _Run, seg: Segment, pos: int, slots: int, ordinal: int) -> List[VisualAsset]:
     chosen: List[VisualAsset] = []
     wants_data = has_data_card(seg)
     reserve = 1 if wants_data else 0
+    free = slots - reserve
     photos: List[Candidate] = []
-    # 1. licensed pictures tied to the subject, then strict query matches
+    clips: List[Candidate] = []
+    # 1. candidates: licensed pictures tied to the subject (Commons), moving b-roll, Openverse photos
     if not run.out_of_time():
         try:
-            photos = run.pick_photos(run.candidates(seg), slots - reserve, pos)
+            photos = run.pick_photos(run.candidates(seg), free, pos)
         except BudgetExceeded:
             photos = []
         except Exception as exc:
             log.warning("segment %s: Commons failed: %s", seg.index, exc)
-    for cand in photos:
-        if len(chosen) >= slots - reserve:
+    if free > 0 and not run.out_of_time():
+        try:
+            clips = run.pick_clips(run.video_candidates(seg), 2 if free >= 4 else 1, pos)
+        except Exception as exc:
+            log.warning("segment %s: video failed: %s", seg.index, exc)
+        if len(photos) + len(clips) < free:
+            try:
+                photos = photos + run.pick_photos(run.ov_candidates(seg), free - len(photos) - len(clips), pos)
+            except Exception as exc:
+                log.warning("segment %s: Openverse failed: %s", seg.index, exc)
+    # 2. order: generic subjects lead with motion; named places/events/companies lead with the tied photo
+    plan = _interleave(clips, photos) if seg.visual_kind in MOTION_FIRST_KINDS else _interleave(photos[:1], _interleave(clips, photos[1:]))
+    shown: List[Candidate] = []
+    for cand in plan:
+        if len(chosen) >= free or run.out_of_time():
             break
-        asset = run.photo_asset(seg, cand, len(chosen) + 1, "full")
+        if cand.media == "video":
+            asset = run.clip_asset(seg, cand, len(chosen) + 1)
+        else:
+            asset = run.photo_asset(seg, cand, len(chosen) + 1, "full")
+            if asset:
+                shown.append(cand)
         if asset:
             chosen.append(asset)
             run._bump(cand.key, pos)
-    shown = [c for c in photos if run.sources.get(c.key)]
-    # 2. optional free stock b-roll (keys required)
-    if len(chosen) < slots - reserve:
+    # 3. optional free stock b-roll (keys required)
+    if len(chosen) < free:
         try:
-            chosen.extend(run.stock_assets(seg, slots - reserve - len(chosen), pos))
+            chosen.extend(run.stock_assets(seg, free - len(chosen), pos))
         except Exception as exc:
             log.warning("segment %s: stock failed: %s", seg.index, exc)
-    # 3. script-supplied data card goes first
+    # 4. script-supplied data card goes first
     if wants_data:
         chosen.insert(0, run.card_asset(seg, len(chosen) + 1, "data"))
-    # 4. fill the rest: designed card, crops of real photos, key lines last
+    # 5. fill the rest: designed card, crops of real photos, key lines last
     used_auto = used_icon = False
     li = 0
     while len(chosen) < slots or not chosen:
@@ -417,7 +601,10 @@ def _segment(run: _Run, seg: Segment, pos: int, slots: int, ordinal: int) -> Lis
             chosen.append(run.card_asset(seg, n, "icon"))
         elif shown and len(chosen) % 2 == 1:
             variant = media.VARIANTS[1 + (len(chosen) // 2) % 2]
-            asset = run.photo_asset(seg, shown[(len(chosen) // 2) % len(shown)], n, variant)
+            src_c = shown[(len(chosen) // 2) % len(shown)]
+            asset = run.photo_asset(seg, src_c, n, variant)
+            if asset:
+                run._bump(src_c.key, pos)
             chosen.append(asset or run.card_asset(seg, n, "icon"))
         elif not used_icon:
             used_icon = True

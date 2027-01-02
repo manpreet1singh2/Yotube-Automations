@@ -4,7 +4,7 @@ Use only what the text says. Keep ONLY facts about the subject's own story (thei
 - "kind": "fact", "opinion" (someone's view; put the person or organisation in "who"), "prediction" (about the future), or "possibility" (could/may happen).
 - "who": speaker for opinions and predictions, else "".
 - "source_ids": the source ids it comes from, e.g. ["S2"].
-- "date": year or date the statement refers to, "" if unknown.
+- "date": year or date the statement refers to, "" if unknown. Turn relative time in the source ("this week", "last month", "recently", "currently") into an absolute date using the source's published date; a statement that cannot be dated gets date "" and must not say "recently" or "now".
 {{FOCUS}}
 Prefer facts that explain HOW something happened or WHY (causes, decisions, turning points, numbers that show scale, mistakes, risks) over bare trivia. Return a JSON array of up to {{MAX_FACTS}} items, in the order a story would use them.
 

@@ -1,5 +1,7 @@
 The {{KIND}} video about {{SUBJECT}} ({{LANGUAGE_NAME}}) is too short by about {{MISSING_WORDS}} words. Add {{N_NEW}} NEW segments with real content that the sources support and the video does not yet cover. No padding, no restating, no new claims beyond the sources.
 {{LANGUAGE_RULES}}
+{{TIME_RULES}}
+{{FOCUS}}
 Each new segment is 2-4 sentences, about {{WORDS_PER_SEGMENT}} words. Place each one after an existing segment ("after": its index) in a fitting section (body, lessons or risks only; same section as that segment).
 Return a JSON array: {"after": 17, "section": "...", "narration": "...", "on_screen": "...", "claim_kind": "...", "source_ids": ["S1"], "visual_kind": "...", "visual_query": "ENGLISH phrase", "entities": ["ENGLISH names"], "card": null}
 

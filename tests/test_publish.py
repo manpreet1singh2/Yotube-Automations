@@ -273,7 +273,8 @@ def test_resumable_upload_resumes_after_dropped_chunk(monkeypatch, fake, tmp_pat
     fake.add("GET", "/youtube/v3/videos", Resp(200, {"items": [{"status": {"uploadStatus": "processed"},
                                                                 "processingDetails": {"processingStatus": "succeeded"}}]}))
     out = youtube.upload(cfg, {"title": "t", "description": "d", "tags": []}, result)
-    assert out == {"video_id": "VID123", "url": "https://www.youtube.com/watch?v=VID123"}
+    assert out["video_id"] == "VID123" and out["url"] == "https://www.youtube.com/watch?v=VID123"
+    assert out["facts"]["checked"] and out["facts"]["upload_status"] == "processed"
     ranges = [kw["headers"]["Content-Range"] for m, u, kw in fake.calls if m == "PUT"]
     assert ranges[0] == "bytes 0-%d/%d" % (chunk - 1, size)
     assert ranges[2] == "bytes */%d" % size
@@ -341,7 +342,8 @@ def test_workflow_parses(name):
 def test_daily_has_guards():
     data = yaml.safe_load((ROOT / ".github" / "workflows" / "daily.yml").read_text(encoding="utf-8"))
     on = data.get("on", data.get(True))
-    assert len(on["schedule"]) == 3 and "workflow_dispatch" in on
+    # One hourly trigger; scripts/ci_mode.py decides by the clock which of them does any work.
+    assert [e["cron"] for e in on["schedule"]] == ["20 4-17 * * *"] and "workflow_dispatch" in on
     assert data["concurrency"]["cancel-in-progress"] is False
     assert data["permissions"]["contents"] == "write"
     job = data["jobs"]["make-video"]
@@ -374,7 +376,9 @@ def _mode(**env):
     spec = importlib.util.spec_from_file_location("ci_mode", ROOT / "scripts" / "ci_mode.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    base = {"EVENT_NAME": "schedule", "HAVE_YT_ID": "true", "HAVE_YT_SECRET": "true", "HAVE_YT_TOKEN": "true"}
+    # Scheduled runs pass a clock gate: pin the time inside the daily window and use an empty history.
+    base = {"EVENT_NAME": "schedule", "HAVE_YT_ID": "true", "HAVE_YT_SECRET": "true", "HAVE_YT_TOKEN": "true",
+            "NOW": "2027-01-04T19:00:00+05:30", "HISTORY_FILE": str(ROOT / "no-such-history.json")}
     base.update(env)
     return mod.decide(base)
 

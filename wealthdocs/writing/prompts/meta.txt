@@ -1,6 +1,10 @@
-Write the YouTube metadata in {{LANGUAGE_NAME}} for this {{KIND}} video about {{SUBJECT}}, based only on this narration summary. No clickbait promises, no guarantees of wealth.
-Return JSON: {"title": "<=90 characters, specific and honest", "description": "2-3 sentence opening paragraph", "tags": ["8-12 short tags"], "thumbnail_text": "2-5 words"}
-{{LANGUAGE_RULES}}
+Write the YouTube metadata in {{LANGUAGE_NAME}} for this {{KIND}} video about {{SUBJECT}}, based only on this narration summary. Truthful, specific and curiosity-building: name the concrete thing the viewer will learn, not a vague teaser.
+TITLE: at most 70 characters (never over 95). No ALL CAPS words, no exclamation marks, no clickbait ("shocking", "you won't believe", "secret"), no promise or guarantee of wealth. {{TITLE_RULE}}
+DESCRIPTION: two or three sentences. The first two sentences must say concretely what the viewer will learn (the actual topics, people, industries or steps), each on its own line. No greeting, no "like and subscribe", no promise of results.
+TAGS: 8-12 specific tags, each under 30 characters, no # signs, including the subject and the industry or theme; no generic filler.
+THUMBNAIL_TEXT: 2 to 4 strong words that work at a glance; no promise.
+Return JSON: {"title": "...", "description": "line one.\nline two.", "tags": ["..."], "thumbnail_text": "..."}
+{{META_RULES}}
 
 NARRATION (first words of each segment):
 {{DIGEST}}

@@ -114,6 +114,16 @@ class _Builder:
         return pack
 
 
+def independence_problem(sources, min_groups: int = 2) -> str:
+    """'' when the sources are independent enough (same rule as `_Builder.finish`), else a plain-words reason."""
+    groups = {_Builder.group(s) for s in sources}
+    outside = [s for s in sources if _Builder.group(s) != "wikimedia" and len(s.text) >= LOW_VALUE]
+    if len(groups) < min_groups or not outside:
+        return ("no independent reporting: %d publisher group(s) (need %d, one outside Wikimedia with real text)"
+                % (len(groups), min_groups))
+    return ""
+
+
 def _news_source(client, b: _Builder, item: NewsItem, fetch_pages: bool, variants: Optional[List[str]] = None,
                  recent: bool = False) -> None:
     text, published = "", item.published
