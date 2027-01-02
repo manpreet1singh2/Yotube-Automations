@@ -42,6 +42,16 @@ def _files(folder: Path) -> Set[str]:
     return {p.name for p in folder.glob("*.json")} if folder.is_dir() else set()
 
 
+def _known_paths(root: Path) -> List[str]:
+    """State paths git can be given: `git add` dies on a pathspec that is neither on disk nor tracked (an empty or
+    never-created data/reserve), so only pass paths that exist in the working tree or the index."""
+    found = []
+    for path in (HISTORY, RESERVE):
+        if (root / path).exists() or git(root, "ls-files", "--", path).strip():
+            found.append(path)
+    return found
+
+
 def save(root: Path, remote: str = "origin", branch: str = "main", attempts: int = 6, pause: float = 5.0) -> int:
     root = Path(root)
     if not git(root, "status", "--porcelain", "--", HISTORY, RESERVE).strip():
@@ -80,12 +90,14 @@ def save(root: Path, remote: str = "origin", branch: str = "main", attempts: int
                 for name in added:
                     folder.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(mine_reserve / name, folder / name)
-                for leftover in folder.glob(".reserve-*.tmp"):  # half-written file of a killed step: never commit it
-                    try:
+                for leftover in (folder.glob(".reserve-*.tmp") if folder.is_dir() else []):
+                    try:  # half-written file of a killed step: never commit it
                         leftover.unlink()
                     except OSError:
                         pass
-                git(root, "add", "-A", "--", HISTORY, RESERVE)
+                paths = _known_paths(root)
+                if paths:
+                    git(root, "add", "-A", "--", *paths)
                 if not git(root, "diff", "--cached", "--name-only").strip():
                     print("History and reserve already up to date on %s." % branch)
                     return 0

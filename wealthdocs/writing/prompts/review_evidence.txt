@@ -1,0 +1,26 @@
+You are checking a video script against its sources, sentence by sentence. The script must not contain anything the sources do not say.
+
+SOURCES (the only evidence you may use):
+{{SOURCES}}
+
+SENTENCES TO CHECK (id | claim_kind | cited sources :: sentence). The sentences are in {{LANGUAGE_NAME}}; the sources may be in another language.
+{{SENTENCES}}
+
+For EVERY sentence id, in the same order, give one verdict:
+- "supported": every fact in the sentence (each name, number, date, place, event, cause, consequence, and who said or reported it) is stated in the cited sources. Copy into "quote" the exact words of the source that state it: 8 to 40 words, copied character for character in the source's own language. Do not translate the quote and do not shorten it with dots.
+- "unsupported": any part of the sentence is missing from the sources, differs from them (another year, amount, name, place or order of events), or goes beyond them (an added cause, consequence, motive, statement, detail or conclusion). Say in "problem" what is missing or different, in English, in at most 25 words.
+- "no_claim": the sentence states no fact: a question to the viewer, a transition, general guidance that asserts nothing about the subject or the world, or the spoken disclaimer.
+
+Rules:
+- Judge each sentence on its own. A sentence is not fine because the rest of its segment is.
+- A year, date, amount or name that the sentence adds and the sources do not give is unsupported, even when it seems likely.
+- If you cannot copy a quote that states the fact, the verdict is "unsupported".
+- A number written in words is a figure too (also Hindi number words): work out the number and compare it with the figure in the source. Another number is unsupported.
+- A question that takes a fact for granted ("How did a school dropout build the country's largest company?") is judged on that fact: it is "supported" with a quote or "unsupported", never "no_claim".
+- claim_kind=opinion: the source must attribute the statement to that person or organisation.
+- claim_kind=prediction or possibility: the source must contain that forecast or risk.
+- claim_kind=lesson: general guidance is "no_claim"; a lesson sentence that asserts a fact about the subject needs support like any other fact.
+- An item whose text starts with "TITLE:" is the video's YouTube title and description: judge the claims and figures in it the same way. A title that only names the subject is "no_claim".
+
+Reply with ONLY this JSON object, one item per sentence id and nothing else:
+{"verdicts": [{"id": "3.1", "verdict": "supported", "quote": "..."}, {"id": "3.2", "verdict": "unsupported", "problem": "..."}, {"id": "4.1", "verdict": "no_claim"}]}

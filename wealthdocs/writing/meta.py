@@ -6,6 +6,7 @@ English). Description: the first two sentences say what the viewer will learn. T
 """
 from __future__ import annotations
 
+import copy
 import re
 from typing import Any, List
 
@@ -131,7 +132,7 @@ def _fallback_title(script: Script) -> str:
     s = script.topic.subject
     if script.language == "hi":
         return "%s ने दौलत कैसे बनाई (%s)" % (s, s) if script.topic.kind == "documentary" else "%s: क्या बदल रहा है और आम इंसान क्या समझे" % s
-    return "How %s Built Their Wealth" % s if script.topic.kind == "documentary" else "%s: What Is Changing and What It Means for You" % s
+    return "The Wealth Story of %s: How the Fortune Was Built" % s if script.topic.kind == "documentary" else "%s: What Is Changing and What It Means for You" % s
 
 
 def _headings(script: Script, n: int = 3) -> List[str]:
@@ -255,3 +256,15 @@ def fallback_meta(script: Script) -> List[str]:
     script.tags = [subject, "wealth stories", "business", kind_tag, "finance", "economy", "personal finance", "investing"]
     script.thumbnail_text = ""
     return ["metadata replaced by a claim-free title, description and tags"]
+
+
+def is_fallback(script: Script, pack: ResearchPack) -> bool:
+    """True when the title and the description are exactly the claim-free ones this module builds by itself (fallback_meta, then
+    fix_meta). Text written by code from the subject and the kind states no fact, so the AI claim check has nothing to judge in
+    it; anything else, even one changed character, is checked in full."""
+    if not (script.title.strip() and script.description.strip()):
+        return False
+    probe = copy.deepcopy(script)
+    fallback_meta(probe)
+    fix_meta(probe, pack)
+    return probe.title == script.title and probe.description == script.description

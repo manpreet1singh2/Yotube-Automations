@@ -97,6 +97,10 @@ class CloudflareLLM:
     def usable(self, model: str) -> bool:
         return self.available and model not in self._dead
 
+    def retry_at(self, model: str) -> Optional[float]:
+        """Clock time from which `model` may be tried again: at once, or None when it cannot be used in this run."""
+        return 0.0 if self.usable(model) else None
+
     def models_for(self, role: str) -> List[str]:
         key = "review_models" if role == "review" else "text_models"
         # Legacy single-provider mode only: with llm.*_chain configured the chain is the only authority. Reviewers are never
@@ -241,22 +245,38 @@ class ChainLLM:
 
     The review chain is an allow-list: a model that cannot catch a planted wrong year never reviews. It is never
     extended from the text chain or from model discovery; if no entry is usable the call raises an api-wide LLMError so
-    a later scheduled slot retries instead of publishing an unreviewed script."""
+    a later scheduled slot retries instead of publishing an unreviewed script.
+
+    A short overload is waited out: when every entry that could still answer in this run is cooling down after a 503 or a
+    time-out (five minutes), the call sleeps until the last of those that come back within five minutes is back and tries again. Per call it sleeps at most
+    `llm.overload_wait_seconds` in total (default 600; 0 = never wait) and makes at most one extra pass per chain entry,
+    and only while the run's time ceiling allows. Finished work is not thrown away over a short outage; a model whose
+    daily quota is gone, or a rejected token, is not waited for.
+
+    Light reviewers (`llm.light_review_chain`, role "light_review") are a separate chain with its own free quota. The
+    writing engine turns to it only when no entry of the review chain is usable, and only with the sentence-by-sentence
+    evidence check (every sentence gets a verdict, every "supported" one a source quote that the code looks up). It is
+    never filled from defaults. Its calls are spaced `llm.light_review_gap_seconds` apart (a tokens-per-minute limit)."""
+
+    OVERLOAD_WAIT_MAX = 330.0  # seconds: the longest cool-down that is still "a short overload"
 
     def __init__(self, cfg: Any, providers: Dict[str, Any], clock: Callable[[], float] = time.monotonic,
-                 req_budget: Optional[RequestBudget] = None):
+                 req_budget: Optional[RequestBudget] = None, sleep: Optional[Callable[[float], None]] = None):
         self.cfg = cfg
         self.providers = providers
         self._clock = clock
+        # the providers' own sleep is the default, so a test that makes them not sleep makes the chain not sleep either
+        self._sleep = sleep or next((getattr(p, "_sleep") for p in providers.values() if getattr(p, "_sleep", None)), time.sleep)
         self._cool = {}  # type: Dict[str, float]
         self.req_budget = req_budget or RequestBudget(int(cfg.get("llm.max_requests_per_run", 0) or 0), _minutes(cfg) * 60, clock)
         for p in providers.values():
             p.req_budget = self.req_budget
         self.by_role = {}  # type: Dict[str, int]   # successful answers per role, for the per-run log line
         self.last_model = {}  # type: Dict[str, str]  # role -> "provider:model" that gave the latest answer (who reviewed)
+        self._light_last = None  # type: Optional[float]  # when the latest light-review call ended (for the spacing)
 
     def chain(self, role: str) -> List[Any]:
-        role = role if role in ("review", "fast") else "text"
+        role = role if role in ("review", "fast", "light_review") else "text"
         key = "llm.%s_chain" % role
         raw = list(self.cfg.get(key, []) or [])
         if not raw and role == "fast":
@@ -266,6 +286,8 @@ class ChainLLM:
             prov, _, model = str(entry).partition(":")
             if prov in self.providers and model:
                 out.append((prov, model))
+        if role == "light_review":
+            return out  # only what the config lists: a light reviewer is never guessed
         if not out and not raw:  # no chain configured: each provider's own legacy list, else the built-in ranking
             for prov, p in self.providers.items():
                 try:
@@ -334,8 +356,72 @@ class ChainLLM:
             out[c["model"]] = out.get(c["model"], 0) + 1
         return out
 
+    def _back_at(self, prov: str, model: str, now: float) -> Optional[float]:
+        """Clock time at which an entry that is cooling down after an overload can be asked again; None for every other entry.
+        Only the provider knows why a model failed: it sets a cool-down for a 503 or a time-out (five minutes) and for a used-up
+        daily quota (hours). An entry the provider does not call cooling failed for another reason (a rejected key, a refused
+        request) and waiting would not change that; the chain's own five-minute pause after such a failure is not waited for."""
+        own = getattr(self.providers[prov], "retry_at", None)
+        at = own(model) if own else None
+        if at is None or float(at) <= now:
+            return None
+        return max(float(at), self._cool.get("%s:%s" % (prov, model), 0.0))
+
+    def _overload_pause(self, entries: List[Any], waited: float, passes: int) -> Optional[float]:
+        """Seconds to sleep before one more pass over the chain, or None when waiting cannot help or is not affordable."""
+        if passes > len(entries) or self.req_budget.exhausted():
+            return None  # every entry had its second chance: a storm this long is left to a later run
+        now = self._clock()
+        soon = [t for t in (self._back_at(prov, model, now) for prov, model in entries) if t is not None and t - now <= self.OVERLOAD_WAIT_MAX]
+        if not soon:
+            return None  # nothing comes back soon (daily quota gone, token rejected): a later run retries
+        pause = max(max(soon) - now, 0.0) + 1.0  # until EVERY entry that is coming back is back: the next pass is a whole pass
+        if waited + pause > float(self.cfg.get("llm.overload_wait_seconds", 600) or 0):
+            return None  # waited long enough for this one answer
+        left = self.req_budget.seconds_left()
+        if left is not None and left < pause + 60:
+            return None  # the run's time ceiling would be reached while waiting
+        return pause
+
     def _run(self, method: str, role: str, *args: Any, **kwargs: Any) -> Any:
         entries = self.chain(role)
+        no_wait = bool(kwargs.pop("no_wait", False))  # the caller has another chain to turn to: an overload is not sat out
+        waited, passes = 0.0, 0
+        best = None  # type: Optional[LLMError]
+        while True:
+            try:
+                if role == "light_review":
+                    self._space_light()
+                try:
+                    return self._pass(method, role, entries, *args, **kwargs)
+                finally:
+                    if role == "light_review":
+                        self._light_last = self._clock()
+            except LLMError as exc:
+                if not exc.api_wide or "ceiling reached" in str(exc):
+                    raise
+                passes += 1
+                if best is None or getattr(exc, "tried", 0) > getattr(best, "tried", 0):
+                    best = exc  # the pass that asked the most models says the most about what is wrong
+                pause = None if no_wait else self._overload_pause(entries, waited, passes)
+                if pause is None:
+                    raise best
+                waited += pause
+                log.warning("Every usable model of the %s chain is cooling down after an overload; waiting %.0f s, then trying again",
+                            role, pause)
+                self._sleep(pause)
+
+    def _space_light(self) -> None:
+        """Light reviewers answer under a tokens-per-minute limit: calls that follow each other at once are refused (429) and
+        every refused try counts against the run's request ceiling. So they are spaced instead."""
+        gap = float(self.cfg.get("llm.light_review_gap_seconds", 0) or 0)
+        if gap <= 0 or self._light_last is None:
+            return
+        wait = self._light_last + gap - self._clock()
+        if wait > 0:
+            self._sleep(wait)
+
+    def _pass(self, method: str, role: str, entries: List[Any], *args: Any, **kwargs: Any) -> Any:
         now = self._clock()
         errors = []  # type: List[str]
         all_wide = True
@@ -351,9 +437,12 @@ class ChainLLM:
             try:
                 # only the last usable entry may be patient with 503/429/timeouts; the others hand over after one retry
                 patient = not any(self._cool.get("%s:%s" % e, 0) <= now and self.providers[e[0]].usable(e[1]) for e in entries[pos + 1:])
-                result = getattr(p, method)(*args, role=role, only_model=model, patient=patient, **kwargs)
+                # to the provider a light reviewer is a reviewer (reasoning settings, logging); only the chain differs
+                result = getattr(p, method)(*args, role="review" if role == "light_review" else role, only_model=model,
+                                            patient=patient, **kwargs)
                 self.by_role[role] = self.by_role.get(role, 0) + 1
-                self.last_model[role if role in ("review", "fast") else "text"] = "%s:%s" % (prov, model)
+                who = "review" if role == "light_review" else (role if role in ("review", "fast") else "text")
+                self.last_model[who] = "%s:%s" % (prov, model)
                 return result
             except LLMError as exc:
                 errors.append("%s:%s: %s" % (prov, model, str(exc)[:100]))
@@ -365,7 +454,9 @@ class ChainLLM:
                 log.warning("%s:%s failed (%s); trying the next entry", prov, model, str(exc)[:90])
         if not tried:
             raise LLMError("No model in the %s chain is usable right now" % role, api_wide=True)
-        raise LLMError("Every model in the %s chain failed: %s" % (role, " | ".join(errors)[-600:]), api_wide=all_wide)
+        failed = LLMError("Every model in the %s chain failed: %s" % (role, " | ".join(errors)[-600:]), api_wide=all_wide)
+        failed.tried = tried  # type: ignore[attr-defined]
+        raise failed
 
     def json(self, prompt: str, *, role: str = "text", **kwargs: Any) -> Any:
         return self._run("json", role, prompt, **kwargs)

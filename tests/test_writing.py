@@ -802,9 +802,10 @@ def test_a_subject_is_not_started_without_enough_requests_left():
 def test_every_prompt_template_is_used_and_fully_filled():
     from wealthdocs.writing import engine
     keys = ("subject kind language language_name n_segments arc facts legend topic_focus max_facts focus sources language_rules time_rules words_per_segment "
-            "previous beats missing_words n_new existing n hook segments narration digest meta_rules title_rule").split()
+            "previous beats missing_words n_new existing n hook segments narration digest meta_rules title_rule sentences").split()
     files = sorted(p.stem for p in engine.PROMPTS.glob("*.txt") if not p.stem.startswith("arc_") and p.stem != "system")
-    assert set(files) == {"extend", "facts", "hook", "meta", "outline", "review_claims", "review_overall", "segments"}  # no dead prompt left over
+    assert set(files) == {"extend", "facts", "hook", "meta", "outline", "review_claims", "review_evidence", "review_overall",
+                          "segments"}  # no dead prompt left over
     for name in files:
         text = engine._prompt(name, **{k: "X" for k in keys})
         assert "{{" not in text, name

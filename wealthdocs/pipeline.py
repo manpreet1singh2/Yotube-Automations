@@ -183,6 +183,35 @@ def measured_seconds(cfg: Config, clips) -> float:
     return float(sum(c.duration for c in clips) + pad)
 
 
+def _fingerprint(script) -> tuple:
+    """What a repair can change: the narration and the text of the title and description."""
+    return (script.title, script.description, tuple(s.narration for s in script.segments))
+
+
+def _settle(cfg: Config, llm, script, pack, reviewer, before_repair=None):
+    """Review the script and, while the review fails, repair it in code and review it again. Returns (script, review).
+
+    At most `writing.max_revisions` repairs. The first one cuts single sentences; a later one removes every segment the
+    reviewer still objects to, so each round leaves less that can be rejected. Every round ends with a full review, so
+    nothing passes unjudged; verdicts on unchanged text are remembered, so a round costs a few requests, far less than
+    starting a new subject. A repair that changes nothing ends the loop.
+    """
+    review = reviewer(script)
+    rounds = max(1, int(cfg.get("writing.max_revisions", 3)))
+    for n in range(rounds):
+        if review.passed:
+            break
+        log.warning("Script review failed, repairing (%d of %d): %s", n + 1, rounds, [c.name for c in review.failures()])
+        if before_repair is not None:
+            before_repair()
+        before = _fingerprint(script)
+        script = writing.revise(cfg, llm, script, pack, review, **({"strict": True} if n else {}))
+        if n and _fingerprint(script) == before:
+            break  # nothing is left that code can repair: the failed review stands
+        review = reviewer(script)
+    return script, review
+
+
 def _voice_fit(cfg: Config, llm, script, pack, workdir: Path, margin: float = 8.0, prereviewed: bool = False):
     """Voice that fits 8-10 minutes, then the final review of the script that will be published.
 
@@ -192,31 +221,44 @@ def _voice_fit(cfg: Config, llm, script, pack, workdir: Path, margin: float = 8.
     `margin`: seconds kept inside the window while fitting (spares use a wider one; the last check then asks half of it).
     `prereviewed`: the script is a stored spare that already passed the full review. If the fit loop did not rewrite it,
     only the deterministic checks run again (no AI call at all); a rewritten script gets the full review.
+
+    A new script whose final review fails is repaired once in code (whole segments go), then fitted and reviewed again:
+    fitting changes the story, and losing a finished subject over one late objection would waste the day's free quota.
     """
     lo, hi = cfg.get("duration.min", 480), cfg.get("duration.max", 600)
     tolerance = 2.0 if margin <= 8.0 else margin / 2.0
-    clips = audio.synthesize(cfg, script, workdir / "audio")
-    rewritten = False
-    for _ in range(cfg.get("duration.max_fit_rounds", 3)):
-        total = measured_seconds(cfg, clips)
-        if lo + margin <= total <= hi - margin:
-            break
-        log.info("Video would be %.0fs; rewriting to fit %s-%ss", total, lo, hi)
-        script = writing.fit_duration(cfg, llm, script, pack, total)
-        rewritten = True
+    rewritten = repaired = False
+    while True:
         clips = audio.synthesize(cfg, script, workdir / "audio")
-    total = measured_seconds(cfg, clips)
-    if not (lo + tolerance <= total <= hi - tolerance):
-        raise TopicRejected(f"Could not fit the script to 8-10 minutes (got {total:.0f}s).")
-    # The fitted script is what gets published, so it is the one that must pass review.
-    if prereviewed and not rewritten:
-        review = QAReport(checks=writing.checks.all_deterministic(
-            cfg, script, pack, evergreen=writing.checks.is_evergreen(script)))
-        for check in review.checks:
-            if check.name == "word_count_for_8_to_10_minutes":
-                check.blocking = False
-    else:
-        review = _review(cfg, llm, script, pack)
+        for _ in range(cfg.get("duration.max_fit_rounds", 3)):
+            total = measured_seconds(cfg, clips)
+            if lo + margin <= total <= hi - margin:
+                break
+            log.info("Video would be %.0fs; rewriting to fit %s-%ss", total, lo, hi)
+            script = writing.fit_duration(cfg, llm, script, pack, total)
+            rewritten = True
+            clips = audio.synthesize(cfg, script, workdir / "audio")
+        total = measured_seconds(cfg, clips)
+        if not (lo + tolerance <= total <= hi - tolerance):
+            raise TopicRejected(f"Could not fit the script to 8-10 minutes (got {total:.0f}s).")
+        # The fitted script is what gets published, so it is the one that must pass review.
+        if prereviewed and not rewritten:
+            review = QAReport(checks=writing.checks.all_deterministic(
+                cfg, script, pack, evergreen=writing.checks.is_evergreen(script)))
+            for check in review.checks:
+                if check.name == "word_count_for_8_to_10_minutes":
+                    check.blocking = False
+        else:
+            review = _review(cfg, llm, script, pack)
+        if review.passed or repaired or prereviewed:
+            break
+        log.warning("Final review failed, repairing once: %s", [c.name for c in review.failures()])
+        before = _fingerprint(script)
+        script = writing.revise(cfg, llm, script, pack, review, strict=True)
+        repaired = True
+        if _fingerprint(script) == before:
+            break  # nothing code can repair: the failed review stands
+        rewritten = True
     _save(workdir, "script.json", script)
     if not review.passed:
         _save(workdir, "qa.json", QAReport().extend(review.checks))
@@ -236,13 +278,9 @@ def _prepare(cfg: Config, llm, topic, workdir: Path):
         if len(pack.sources) < min_sources:
             raise TopicRejected(f"Only {len(pack.sources)} sources for '{topic.subject}'; need {min_sources}.")
 
-        # Story and script, then an independent review. One revision is allowed.
+        # Story and script, then an independent review; a failed review is repaired in code and reviewed again (see _settle).
         script = writing.write_script(cfg, llm, pack)
-        review = _review(cfg, llm, script, pack)
-        if not review.passed:
-            log.warning("Script review failed, revising: %s", [c.name for c in review.failures()])
-            script = writing.revise(cfg, llm, script, pack, review)
-            review = _review(cfg, llm, script, pack)
+        script, review = _settle(cfg, llm, script, pack, lambda s: _review(cfg, llm, s, pack))
         _save(workdir, "script.json", script)
         if not review.passed:
             _save(workdir, "qa.json", review)

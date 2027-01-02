@@ -105,7 +105,7 @@ class Writer:
         monkeypatch.setattr(pipeline, "_voice_fit", fit)
         monkeypatch.setattr(reserve.writing, "write_script", write)
         monkeypatch.setattr(reserve.writing, "review", review)
-        monkeypatch.setattr(reserve.writing, "revise", lambda cfg, llm, s, p, r: s)
+        monkeypatch.setattr(reserve.writing, "revise", lambda cfg, llm, s, p, r, **kw: s)
 
     def _report(self):
         return QAReport([Check("claims_supported", not self.bad, "" if not self.bad else "unsupported")])
@@ -289,7 +289,7 @@ class Live:
         monkeypatch.setattr(pipeline, "select_topic", select)
         monkeypatch.setattr(pipeline, "build_pack", lambda cfg, llm, t: pack_for(t))
         monkeypatch.setattr(pipeline.writing, "write_script", lambda cfg, llm, pack: script_for(pack.topic))
-        monkeypatch.setattr(pipeline.writing, "revise", lambda cfg, llm, s, p, r: s)
+        monkeypatch.setattr(pipeline.writing, "revise", lambda cfg, llm, s, p, r, **kw: s)
         fails = new_script_fails
 
         def review(cfg, llm, script, pack):

@@ -312,17 +312,13 @@ def write_one(cfg: Config, llm, history: History, date: dt.date, news, valid: Li
                 c.blocking = False
         return rep
 
-    report = reviewed(script)
-    if not report.passed:
-        room("revision")
-        script = writing.revise(cfg, llm, script, pack, report)
-        report = reviewed(script)
+    from . import pipeline  # lazy: pipeline imports this module
+    script, report = pipeline._settle(cfg, llm, script, pack, reviewed, before_repair=lambda: room("revision"))
     if not report.passed:
         raise RuntimeError("script for '%s' failed review: %s" % (
             topic.subject, "; ".join("%s: %s" % (c.name, c.detail[:120]) for c in report.failures())))
     # The same voice fit as a normal video, with a wider margin: a stored spare is known to measure inside 8-10 minutes
     # with the real voice, and its final review passed on the fitted text.
-    from . import pipeline  # lazy: pipeline imports this module
     room("voice")
     workdir = Path(cfg.root) / "work" / ("reserve-voice-" + now.strftime("%Y%m%dT%H%M%S"))
     try:

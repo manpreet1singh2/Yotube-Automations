@@ -50,7 +50,7 @@ class Stage:
         monkeypatch.setattr(pipeline, "select_topic", self.select)
         monkeypatch.setattr(pipeline, "build_pack", lambda cfg, llm, t: pack_for(t))
         monkeypatch.setattr(pipeline.writing, "write_script", self.write)
-        monkeypatch.setattr(pipeline.writing, "revise", lambda cfg, llm, s, p, r: s)
+        monkeypatch.setattr(pipeline.writing, "revise", lambda cfg, llm, s, p, r, **kw: s)
         monkeypatch.setattr(pipeline, "_review", self.review)
         monkeypatch.setattr(pipeline.audio, "synthesize",
                             lambda cfg, s, wd: [AudioClip(segment=0, path="a.wav", duration=533.0)])

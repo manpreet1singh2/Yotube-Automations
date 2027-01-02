@@ -206,6 +206,8 @@ Edit `config/channel.yaml` on GitHub (click the file, the pencil icon, then **Co
 - **Kind of video:** `channel.kind_mode`: `alternate` (documentary / opportunity on a 4-day cycle) or fix one.
 - **Privacy:** `publish.privacy`: `public`, `unlisted` or `private`. Use `unlisted` for your first real tests.
 - **Tags:** `publish.default_tags`.
+- **Script repairs:** `writing.max_revisions` (default 3): how many times a script that fails its review is repaired and reviewed again before the subject is thrown away. A repair round costs about 2 to 6 AI requests, a new subject about 20, so a higher number saves free quota on a bad day. `writing.holistic_block_above` (default 3) is how many matter-of-taste issues (story flow, filler) are tolerated; unsupported facts always block.
+- **Backup reviewer:** if every strong reviewing model is out of free quota for the day (or the AI service is down), a lighter model (Gemma, `llm.light_review_chain`) reviews the script instead, so that the day is not lost. It is used only in that case, it needs no extra key or setup (it uses the same Gemini key), and it is asked more pointed questions because it is less strict. Clearing the list switches it off. Details: [GEMINI.md](GEMINI.md), "Light reviewers".
 - **AI disclosure label:** `publish.contains_synthetic_media` (default `true`), see [YOUTUBE.md](YOUTUBE.md).
 - **Time of day:** change `WINDOW_START`, `WINDOW_END` and `LAST_CHANCE` near the top of `.github/workflows/daily.yml` (India time, see Step 10). Leave the `cron:` line alone: it only wakes the check every hour.
 

@@ -30,6 +30,12 @@ llm:
   # retries and slow answers from ever running into the workflow's 100-minute step limit (voice, render and upload
   # need the rest). 0 = no ceiling.
   max_minutes_per_run: 55
+  # A short overload is waited out. When every model that could still answer is cooling down after a 503 or a
+  # time-out (five minutes each), a call sleeps until the first one is back and tries again: at most this many
+  # seconds of sleep per call, and one extra pass per model. A daily quota that is gone is never waited for.
+  # Why: on 2027-01-02 a finished script was thrown away because all reviewers were cooling down for two more
+  # minutes. 0 = never wait.
+  overload_wait_seconds: 600
   # THE AUTHORITY on which model runs: the three chains below. The old per-provider lists (gemini.text_models,
   # cloudflare.text_models, ...) were removed; the code reads them only if no llm.text_chain exists.
   # One ordered chain per role, best first, across both providers (ranking evidence: docs/GEMINI.md). A model that fails
@@ -57,8 +63,18 @@ llm:
     - "gemini:gemini-4-helium"
     - "gemini:gemini-helium"
     - "cloudflare:@cf/mistralai/mistral-small-3.1-24b-instruct"
-  # The lite models are NOT reviewers: they reviewed full drafts too leniently (docs/GEMINI.md). When no reviewer above
-  # has quota left the run stops, a later check tries again, and the day's last attempt may use a stored spare script.
+  # The lite models are NOT reviewers: they reviewed full drafts too leniently (docs/GEMINI.md).
+  # LIGHT REVIEWERS: asked ONLY when no entry of review_chain is usable (daily quota gone, outage). They have their own
+  # free quota. Asked to "list what is unsupported" they are too lenient (exam of 2027-01-02: 2 of 6 real faults found),
+  # so they never get that question: every sentence gets its own verdict, and each "supported" one needs a quote copied
+  # from the sources, which the code looks up in the source text (same exam: 7 of 7 planted errors, 5 of 6 real faults,
+  # no false alarm). Evidence: work/reviewer-exam/ and docs/GEMINI.md, "Light reviewers". Never filled from defaults;
+  # an empty list switches the fallback off (then the run stops when no reviewer above has quota, as before).
+  light_review_chain:
+    - "gemini:gemma-4-26b-a4b-it"
+  # Seconds between two light-review calls: the model answers under a tokens-per-minute limit, and a refused call still
+  # counts against max_requests_per_run.
+  light_review_gap_seconds: 25
   # Cheap bulk steps (fact extraction, metadata, hook rewrite).
   fast_chain:
     - "gemini:gemini-3.5-flash-lite"
@@ -66,6 +82,15 @@ llm:
     - "gemini:gemini-helium"
     - "gemini:gemini-4-helium"
     - "cloudflare:@cf/openai/gpt-oss-120b"
+
+writing:
+  # A script that fails its review is repaired in code and reviewed again, at most this many times. The first repair
+  # cuts single sentences; a later one removes every segment the reviewer still objects to. A round costs 2-6
+  # requests (verdicts on unchanged text are remembered); a new subject costs about 20, so repairing is the cheap way.
+  max_revisions: 3
+  # A matter-of-taste criterion of the overall review (story flow, usefulness, filler) blocks only above this many
+  # concrete issues; the flagged segments are removed or repaired either way. Unsupported facts always block.
+  holistic_block_above: 3
 
 cloudflare:
   free_neurons_per_day: 10000      # Workers Free plan allocation, resets 00:00 UTC

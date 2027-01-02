@@ -350,7 +350,7 @@ class GeminiLLM(LLM):
                         raise _Unavailable(last)
                     raise _Unavailable(last)
                 wait = max(hint + 1 if hint is not None else delay, 1.0)
-                log.info("Gemini %s, retrying in %.0fs", status, wait)
+                log.info("Gemini %s (%s), retrying in %.0fs", status, msg[:150], wait)
                 self._sleep(min(wait, 120))
                 delay = min(delay * 2, 60)
                 continue
@@ -395,6 +395,14 @@ class GeminiLLM(LLM):
         if avail and model not in avail:
             return False
         return model not in self._dead and self._cool.get(model, 0) <= self._clock()
+
+    def retry_at(self, model: str) -> Optional[float]:
+        """Clock time from which `model` may be tried again (0 = at once; a model out of daily quota: hours from now). None when
+        it cannot be used in this run at all (unknown to this key, or gone)."""
+        avail = self.discover()
+        if (avail and model not in avail) or model in self._dead:
+            return None
+        return float(self._cool.get(model, 0.0))
 
     def _generate(self, prompt: str, system: Optional[str], role: str, temperature: float,
                   grounded: bool, json_mode: bool, schema: Optional[dict], max_tokens: int = 8192,
@@ -450,6 +458,11 @@ class GeminiLLM(LLM):
         """Keep reasoning short so it cannot eat the output budget: Gemini 3 uses levels, 2.5 uses token budgets."""
         if model in self._think_bad or "lite" in model and "2.5" not in model:
             return None
+        if "gemma" in model:
+            # Gemma 4 knows two levels only, "minimal" and "high" (its default; budgets and the other levels are refused with
+            # HTTP 400). Left at the default it reasons until the output budget is gone (measured 2027-01-02: 8000 thought
+            # tokens, 340 s, no answer), so reasoning is switched off for it.
+            return {"thinkingLevel": "minimal"}
         if "gemini-3" in model or "gemini-4" in model or "latest" in model:
             return {"thinkingLevel": "medium" if role == "review" else "low"}
         return {"thinkingBudget": 1024 if role == "review" else 0}

@@ -7,7 +7,7 @@ import json
 from wealthdocs import pipeline, report
 from wealthdocs.config import Config
 from wealthdocs.history import History
-from wealthdocs.redact import mask_values, scrub
+from wealthdocs.redact import hide_paths, mask_values, scrub
 
 SECRET = "dummy-secret-value-for-tests-1234567890"
 DATE = dt.date(2027, 1, 2)
@@ -78,3 +78,39 @@ def test_failed_runs_counts_each_failed_run_once_and_never_on_a_published_day(tm
     h.save()
     pipeline.record_failure(cfg, DATE + dt.timedelta(days=2), "late", [])
     assert "failed_runs" not in History.load(cfg).entries[(DATE + dt.timedelta(days=2)).isoformat()]
+
+
+def test_hide_paths_shortens_the_project_and_home_folders_and_leaves_links_alone(tmp_path, monkeypatch):
+    home = tmp_path / "home" / "somebody"
+    root = home / "My Projects" / "channel"
+    monkeypatch.setenv("HOME", str(home))
+    text = ('video "%s/work/run/video/x.mp4"; cache %s/.cache/piper/en.onnx; '
+            "link https://site.example%s/work/x and %s-other/file; name %sX/y") % (root, home, root, root, home)
+    out = hide_paths(text, root)
+    assert '"./work/run/video/x.mp4"' in out and "~/.cache/piper/en.onnx" in out
+    assert "https://site.example%s/work/x" % root in out   # the same letters inside a link are not a path of this machine
+    assert "~/My Projects/channel-other/file" in out       # a longer folder name is another folder (still under home)
+    assert "%sX/y" % home in out
+    assert hide_paths("nothing to hide", root) == "nothing to hide" and hide_paths(None, root) == ""
+
+
+def test_hide_paths_never_replaces_a_folder_too_short_to_be_safe(monkeypatch):
+    monkeypatch.setenv("HOME", "/")
+    assert hide_paths("a/b /c d", "/") == "a/b /c d"
+    monkeypatch.setenv("HOME", "")
+    assert hide_paths("a/b /c d", "") == "a/b /c d"
+
+
+def test_saved_history_names_no_folder_of_this_machine(tmp_path):
+    cfg = Config({}, root=tmp_path)
+    h = History.load(cfg)
+    video = tmp_path / "work" / "2027-01-02" / "video" / "documentary-x.mp4"
+    h.record(DATE, {"published": True, "video": str(video), "url": "https://www.youtube.com/watch?v=abc",
+                    "reason": "could not read %s/work/notes.txt" % tmp_path})
+    h.save()
+    raw = (tmp_path / "data" / "history.json").read_text()
+    assert str(tmp_path) not in raw
+    entry = History.load(cfg).entries[DATE.isoformat()]
+    assert entry["video"] == "./work/2027-01-02/video/documentary-x.mp4"
+    assert entry["reason"] == "could not read ./work/notes.txt"
+    assert entry["url"] == "https://www.youtube.com/watch?v=abc"

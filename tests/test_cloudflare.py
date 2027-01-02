@@ -403,3 +403,127 @@ def test_no_time_limit_when_the_key_is_zero(monkeypatch, tmp_path):
     llm, calls = _gemini_chain(monkeypatch, tmp_path, lambda n: gem_ok('{"ok": true}'), minutes=0, clock=lambda: now[0])
     now[0] = 10 ** 6
     assert llm.json("p") == {"ok": True} and calls[-1][1] == 170
+
+
+# ---- a short overload is waited out; a quota that is gone for the day is not --------------------------------------------------------
+
+def _waiting_chain(monkeypatch, tmp_path, handler, minutes=None, wait_seconds=None):
+    """Three Gemini entries on one clock; every sleep (the client's retries and the chain's waits) moves that clock."""
+    chain = ["gemini:m1", "gemini:m2", "gemini:m3"]
+    llm_cfg = {"providers": ["gemini"], "text_chain": chain, "review_chain": chain, "max_requests_per_run": 200}
+    if minutes is not None:
+        llm_cfg["max_minutes_per_run"] = minutes
+    if wait_seconds is not None:
+        llm_cfg["overload_wait_seconds"] = wait_seconds
+    cfg = Config({"llm": llm_cfg, "gemini": {"requests_per_minute": 600, "max_retries": 5}}, root=tmp_path)
+    now, calls, pauses = [0.0], [], []
+
+    def fake(method, url, headers=None, params=None, json=None, timeout=None):
+        if method == "GET":
+            return models("m1", "m2", "m3")
+        calls.append(url.split("/models/")[1].split(":")[0])
+        return handler(now[0])
+
+    def tick(seconds):
+        now[0] += seconds
+
+    def chain_sleep(seconds):
+        pauses.append(seconds)
+        tick(seconds)
+
+    monkeypatch.setattr("wealthdocs.llm.client.requests.request", fake)
+    gem = GeminiLLM(cfg, api_key=KEY, sleep=tick, clock=lambda: now[0])
+    return ChainLLM(cfg, {"gemini": gem}, clock=lambda: now[0], sleep=chain_sleep), calls, pauses, now
+
+
+def test_a_short_overload_is_waited_out_instead_of_losing_the_finished_script(monkeypatch, tmp_path):
+    """2027-01-02: a script was written, then every reviewer was cooling down after 503s two minutes earlier, and the run stopped
+    with 'No model in the review chain is usable right now'. Three minutes later the same models answered."""
+    down = Resp(503, {"error": {"message": "high demand"}})
+    llm, calls, pauses, now = _waiting_chain(monkeypatch, tmp_path, lambda t: down if t < 200 else gem_ok('{"ok": true}'), wait_seconds=0)
+    with pytest.raises(LLMError):
+        llm.json("write", role="text")  # the writer meets the storm (waiting is off here): m1, m2 and m3 are now cooling down
+    with pytest.raises(LLMError) as stopped:
+        llm.json("review", role="review")
+    assert "usable right now" in str(stopped.value) and pauses == []  # what happened in production: the finished script was lost
+    llm.cfg.data["llm"]["overload_wait_seconds"] = 600
+    asked, t0 = len(calls), now[0]
+    assert llm.json("review", role="review") == {"ok": True}  # now the reviewer call waits for the first model to come back
+    assert len(pauses) == 1 and 0 < pauses[0] <= ChainLLM.OVERLOAD_WAIT_MAX
+    assert len(calls) == asked + 1 and now[0] - t0 == pytest.approx(pauses[0])
+
+
+def test_every_model_failing_in_one_pass_is_retried_after_the_cool_down(monkeypatch, tmp_path):
+    down = Resp(503, {"error": {"message": "high demand"}})
+    llm, calls, pauses, now = _waiting_chain(monkeypatch, tmp_path, lambda t: down if t < 250 else gem_ok('{"ok": true}'))
+    assert llm.json("review", role="review") == {"ok": True}
+    assert len(pauses) == 1
+
+
+def test_an_overload_is_waited_for_ten_minutes_at_most_and_the_error_names_the_models(monkeypatch, tmp_path):
+    down = Resp(503, {"error": {"message": "high demand"}})
+    llm, calls, pauses, now = _waiting_chain(monkeypatch, tmp_path, lambda t: down)
+    with pytest.raises(LLMError) as err:
+        llm.json("review", role="review")
+    assert 1 <= len(pauses) <= 3 and sum(pauses) <= 600 and err.value.api_wide is True  # one extra pass per entry at most
+    assert "Every model in the review chain failed" in str(err.value) and "m1" in str(err.value) and "m3" in str(err.value)
+    # The sleep lasts until EVERY model is back (301 s after a 300 s cool-down), so the extra pass is a whole pass. One pass costs
+    # 2 + 2 + 6 = 10 tries (two impatient entries, then the patient last one). A second sleep of 301 s would break the 600 s budget,
+    # so a permanent 503 ends after ONE sleep and TWO passes: at most 20 HTTP tries (it was 30 when the earliest model ended the sleep).
+    assert len(pauses) == 1 and sum(pauses) <= 600 and len(calls) <= 2 * (2 + 2 + 6)
+
+
+def test_a_rejected_gemini_key_is_not_waited_for(monkeypatch, tmp_path):
+    rejected = Resp(403, {"error": {"message": "API key not valid"}})
+    llm, calls, pauses, now = _waiting_chain(monkeypatch, tmp_path, lambda t: rejected)
+    with pytest.raises(LLMError) as err:
+        llm.json("review", role="review")
+    assert pauses == [] and err.value.api_wide is True and now[0] < 60 and len(calls) <= 6  # no sleeping, no second pass
+
+
+def test_only_the_overloaded_entries_are_waited_for_when_another_is_rejected(monkeypatch, tmp_path):
+    down = Resp(503, {"error": {"message": "high demand"}})
+    rejected = Resp(403, {"error": {"message": "API key not valid"}})
+    llm, calls, pauses, now = _waiting_chain(
+        monkeypatch, tmp_path, lambda t: rejected if calls[-1] == "m1" else (down if t < 250 else gem_ok('{"ok": true}')))
+    assert llm.json("review", role="review") == {"ok": True}
+    assert len(pauses) == 1 and pauses[0] <= ChainLLM.OVERLOAD_WAIT_MAX + 1  # the wait is for m2 and m3, not for m1's 300 s
+    assert calls.count("m1") <= 2  # the rejected entry costs one cheap try per pass at most, and no sleep of its own
+
+
+def test_a_daily_quota_that_is_gone_is_not_waited_for(monkeypatch, tmp_path):
+    gone = Resp(429, {"error": {"message": "x", "details": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}})
+    llm, calls, pauses, now = _waiting_chain(monkeypatch, tmp_path, lambda t: gone)
+    with pytest.raises(LLMError) as err:
+        llm.json("review", role="review")
+    assert pauses == [] and err.value.api_wide is True and len(calls) == 3  # one request per model, no waiting
+    with pytest.raises(LLMError) as again:
+        llm.json("review", role="review")
+    assert pauses == [] and len(calls) == 3 and "usable right now" in str(again.value)
+
+
+def test_the_wait_never_runs_past_the_time_ceiling_of_the_run(monkeypatch, tmp_path):
+    down = Resp(503, {"error": {"message": "high demand"}})
+    llm, calls, pauses, now = _waiting_chain(monkeypatch, tmp_path, lambda t: down, minutes=4)
+    with pytest.raises(LLMError):
+        llm.json("review", role="review")
+    assert pauses == []  # five minutes of waiting do not fit into what is left of four
+
+
+def test_waiting_can_be_switched_off(monkeypatch, tmp_path):
+    down = Resp(503, {"error": {"message": "high demand"}})
+    llm, calls, pauses, now = _waiting_chain(monkeypatch, tmp_path, lambda t: down, wait_seconds=0)
+    with pytest.raises(LLMError):
+        llm.json("review", role="review")
+    assert pauses == []
+
+
+def test_a_rejected_cloudflare_token_is_not_waited_for(monkeypatch, tmp_path):
+    cfg, net = setup(monkeypatch, {"/models": [models("g-a", "g-lite")], "chat/completions": [Resp(401, {"errors": [{"code": 10000}]})]}, tmp_path,
+                     extra={"llm": {"providers": ["cloudflare"], "text_chain": ["cloudflare:@cf/m1", "cloudflare:@cf/m2"], "review_chain": ["cloudflare:@cf/m1"]}})
+    pauses = []
+    cf = CloudflareLLM(cfg, token=TOKEN, account=ACCOUNT, sleep=lambda s: None)
+    llm = ChainLLM(cfg, {"cloudflare": cf}, sleep=pauses.append)
+    with pytest.raises(LLMError) as err:
+        llm.json("review", role="review")
+    assert pauses == [] and err.value.api_wide is True and cf.retry_at("@cf/m1") is None

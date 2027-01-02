@@ -174,3 +174,85 @@ def test_merge_keeps_the_larger_failed_runs_of_an_unpublished_day(tmp_path):
     mine, theirs = hist("m4.json", {"2027-01-02": failed(5)}), hist("t4.json", {"2027-01-02": entry("2027-01-02", "V")})
     mh.merge_files(mine, theirs)
     assert json.loads(theirs.read_text())["entries"]["2027-01-02"]["published"] is True
+
+
+@pytest.fixture
+def bare_repos(tmp_path):
+    """Like `repos`, but main has never had a data/reserve directory (git cannot track an empty one)."""
+    origin = tmp_path / "origin.git"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    seed = tmp_path / "seed"
+    git(tmp_path, "clone", "-q", str(origin), str(seed))
+    git(seed, "config", "user.email", "a@b.c")
+    git(seed, "config", "user.name", "seed")
+    write_history(seed, {"2027-01-01": entry("2027-01-01", "V1")})
+    git(seed, "add", "-A")
+    git(seed, "commit", "-q", "-m", "seed")
+    git(seed, "push", "-q", "origin", "HEAD:main")
+    work = tmp_path / "work"
+    git(tmp_path, "clone", "-q", str(origin), str(work))
+    assert not (work / "data" / "reserve").exists()
+    return origin, seed, work
+
+
+def commits(origin):
+    return int(git(origin, "rev-list", "--count", "main").strip())
+
+
+def test_no_reserve_dir_history_alone_is_committed(bare_repos, tmp_path):
+    origin, _s, work = bare_repos
+    write_history(work, {"2027-01-01": entry("2027-01-01", "V1"), "2027-01-02": entry("2027-01-02", "V2")})
+    assert save(work) == 0
+    check = fresh(origin, tmp_path)
+    assert set(read_history(check)) == {"2027-01-01", "2027-01-02"}
+    assert not (check / "data" / "reserve").exists()
+
+
+def test_empty_reserve_dir_history_alone_is_committed(bare_repos, tmp_path):
+    origin, _s, work = bare_repos
+    (work / "data" / "reserve").mkdir()
+    write_history(work, {"2027-01-01": entry("2027-01-01", "V1"), "2027-01-02": entry("2027-01-02", "V2")})
+    assert save(work) == 0
+    assert set(read_history(fresh(origin, tmp_path))) == {"2027-01-01", "2027-01-02"}
+
+
+def test_new_reserve_files_are_committed_when_dir_was_absent(bare_repos, tmp_path):
+    origin, _s, work = bare_repos
+    (work / "data" / "reserve").mkdir()
+    (work / "data" / "reserve" / "n.json").write_text("{}")
+    assert save(work) == 0
+    assert (fresh(origin, tmp_path) / "data" / "reserve" / "n.json").exists()
+
+
+def test_deleting_the_whole_reserve_dir_commits_the_deletions(repos, tmp_path):
+    origin, _s, work = repos
+    shutil.rmtree(work / "data" / "reserve")
+    assert save(work) == 0
+    check = fresh(origin, tmp_path)
+    assert not list((check / "data" / "reserve").glob("*.json")) if (check / "data" / "reserve").exists() else True
+    assert git(check, "ls-files", "data/reserve").strip() == ""
+    assert (check / "data" / "history.json").exists()
+
+
+def test_missing_history_and_no_reserve_ends_cleanly_without_empty_commit(bare_repos):
+    origin, _s, work = bare_repos
+    before = commits(origin)
+    (work / "data" / "history.json").unlink()
+    assert save(work) == 0
+    assert commits(origin) == before
+
+
+def test_unchanged_history_without_reserve_makes_no_commit(bare_repos):
+    origin, _s, work = bare_repos
+    before = commits(origin)
+    assert save(work) == 0
+    assert commits(origin) == before
+
+
+def test_same_content_rewritten_makes_no_empty_commit(bare_repos):
+    origin, _s, work = bare_repos
+    before = commits(origin)
+    (work / "data" / "reserve").mkdir()
+    (work / "data" / "history.json").touch()
+    assert save(work) == 0
+    assert commits(origin) == before

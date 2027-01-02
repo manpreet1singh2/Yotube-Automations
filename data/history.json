@@ -50,86 +50,27 @@
     },
     "2027-01-02": {
       "date": "2027-01-02",
-      "published": false,
-      "failed": true,
-      "reason": "No subject could be turned into a video: Oil, gas and energy commodities: Script failed review: unsupported_claims: segment 1: \"इस उथल-पुथल के बीच एक आम इंसान के लिए असली अवसर कहां छिपा है?\" (स्रोत S2 और S3 में आम इंसान के लिए किसी अवसर का कोई उल्लेख या संकेत नहीं है।); Cybersecurity: Script failed review: claims_have_valid_sources: segment 34: fact without source_ids; unsupported_claims: segment 7: \"योरस्टोरी और द हिंदू बिजनेसलाइन के अनुसार 1 जनवरी 2027 को भारतीय रिज़र्व बैंक ने घोषणा की कि वह ",
-      "attempts": [
-        {
-          "slug": "opportunity-renewable-energy-investments",
-          "subject": "Renewable Energy Investments",
-          "reason": "Script failed review: claims_have_valid_sources: segment 34: fact without source_ids; predictions_are_hedged: segment 18: prediction stated without hedging words; disclaimer_present: opportunity video needs a short spoken 'not financial advice' line; unsupported_claims: segment 15: \"विकिपीडिया यह भी दर्ज करता है कि दो हज़ार चौबीस तक ग्रिड इस्तेमाल के लिए सबसे आम तकनीक लिथियम-आयन बैटरियां बन चुकी थीं।\" (स्रोत S13 के अनुसार लिथियम-आयन बैटरियां ग्रिड अनुप्रयोगों के लिए सबसे आम 'बैटरियां' (most commonly used batteries) हैं, न कि समग्र ग्रिड स्टोरेज की सबसे आम तकनी); llm_logical_flow: segment 24: चीन के मजदूरी मॉडल और यूके-चीन जीडीपी उपभोग की बात अचानक बिना किसी संदर्भ या जुड़ाव के आ जाती है, जिससे रिन्यूएबल ऊर्जा का प्रवाह टूटता है।; segment 33: निष्कर्ष, सीख और भविष्य के जोखिमों (सेगमेंट 27-32) की चर्चा के बाद अचानक 2022 के बुनियादी बिजली उत्पादन आंकड़ों पर लौटना कहानी के समापन क्रम को बिगाड़ता है।; llm_no_filler: segment 24: चीन की कम मजदूरी और घरेलू खपत अनुपात की चर्चा विषय से पूरी तरह असंबंधित और अनावश्यक भटकाव (पैडिंग) है।",
-          "at": "2027-01-01T20:15:29+00:00"
-        },
-        {
-          "slug": "opportunity-ai-data-centers-and-infrastructure-investment",
-          "subject": "AI Data Centers and Infrastructure Investment",
-          "reason": "Script failed review: claims_have_valid_sources: segment 1: fact without source_ids; unsupported_claims: segment 31: \"विकिपीडिया के अनुसार, यह कदम जनवरी दो हज़ार चौबीस से ही सक्रिय रूप से उठाया जा रहा है।\" (स्रोत (S9) के अनुसार जनवरी 2024 में फ़ोर्ब्स ने रिपोर्ट किया था कि एनवीडिया ने वाशिंगटन में अपनी लॉबिंग बढ़ा दी है; स्रोत यह नहीं कहता कि यह कदम जनवरी 2024 से स); llm_logical_flow: segment 17: abrupt jump from data center physical site selection criteria to Nvidia's chip fabrication and outsourcing strategy without a logical transition; segment 32: inserting a mid-script financial advice disclaimer disrupts the narrative flow between the discussion of Hindenburg risks and the broader macro discussion in segment 33; llm_no_filler: segment 14: redundant padding that merely re-states the massive energy consumption already established with specific figures in segment 13; segment 35: repeats the boilerplate disclaimer already stated in segment 32 that this is general information and not personal financial advice; llm_predictions_distinguished: segment 21: future date (January 1, 2027) is narrated in the past tense as an accomplished fact rather than a projection or scheduled plan; segment 25: future event (2027 electricity bill increase in Virginia) is stated as a past certainty rather than a projected scenario; segment 29: future date (October 2026 Wisconsin lawsuit settlement) is stated as an already completed event; segment 30: future event (a 28% drop and $1.3 trillion market loss for Nvidia in 2026) is stated as a past fact rather than an analyst prediction or hypothetical scenario",
-          "at": "2027-01-01T20:24:43+00:00"
-        },
-        {
-          "slug": "opportunity-ai-tools-and-automation-for-business",
-          "subject": "AI tools and automation for business",
-          "reason": "Final script failed review: llm_logical_flow",
-          "at": "2027-01-01T20:31:37+00:00"
-        },
-        {
-          "slug": "opportunity-electric-vehicles-and-market-competition",
-          "subject": "Electric vehicles and market competition",
-          "reason": "Script failed review: disclaimer_present: opportunity video needs a short spoken 'not financial advice' line; unsupported_claims: segment 28: \"साल दो हज़ार छब्बीस तक बैटरी और उससे जुड़ा पैसों का प्रवाह एक निवेश योग्य एसेट क्लास बन चुका है।\" (Source S11 states that the amount of batteries and their associated operational money flow became an investible asset class by 2026, but does not mention the ye) || segment 32: \"विकिपीडिया के अनुसार, साल दो हज़ार पच्चीस के मध्य तक चीन की कुल ऊर्जा भंडारण क्षमता एक सौ छह दशमलव नौ गीगावॉट और दो सौ चालीस दशमलव तीन गीगावॉट-अवर तक पहुँच गई, जबकि उसी साल अमेरिका ने सतहत्तर दशमलव छह गीगावॉट-अवर क्षमता स्थापित की और सत्तर गीगावॉट की घरेलू उत्पादन क्षमता हासिल की।\" (Source S11 states that as of May 2025, China's cumulative BESS installations were 106.9 GW and 240.3 GWh (not 'mid-2025' for those exact figures together), and ); llm_logical_flow: segment 23: abruptly pivots to industrial forklifts and warehouse robots after discussing global passenger car markets and BYD's car shipping fleet, disrupting the narrative arc.; segment 31: introduces battery storage safety incidents right before the concluding summary, which feels tacked on rather than integrated logically.; segment 32: tacks on raw grid capacity statistics for China and the US at the very end after the video has already moved into summary and lessons in segments 29 and 30.",
-          "at": "2027-01-01T21:29:09+00:00"
-        },
-        {
-          "slug": "opportunity-startups-and-venture-capital",
-          "subject": "Startups and venture capital",
-          "reason": "Script failed review: claims_have_valid_sources: segment 28: fact without source_ids; segment 29: fact without source_ids; disclaimer_present: opportunity video needs a short spoken 'not financial advice' line; unsupported_claims: segment 25: \"कैरेक्टर एआई को उन परिवारों के मुकदमों का सामना करना पड़ा।\" (Source S10 makes no mention of Character AI or lawsuits from families.) || segment 27: \"ऐसी स्थितियाँ निवेशकों की पूंजी को खतरे में डाल सकती हैं।\" (Source S10 does not mention such specific situations putting investor capital at risk in this manner.) || segment 28: \"विकिपीडिया के अनुसार दो हज़ार पच्चीस में शुरुआती चरणों में स्टार्टअप्स को भारी अनिश्चितता और उच्च विफलता दरों का सामना करना पड़ता है।\" (Source S10 states startups face high uncertainty and high rates of failure, but does not specify the year 2025 for this claim.) || segment 29: \"विकिपीडिया के अनुसार वेंचर कैपिटल निवेश में असफलता की दरें बहुत अधिक होती हैं क्योंकि ये कंपनियाँ अत्यधिक अनिश्चितता के दौर से गुजरती हैं। इसलिए इस क्षेत्र में पूंजी लगाने से पहले हर पहलू की गहराई से जाँच जरूरी है।\" (Source S10 states VC investments have high failure rates because startups face high uncertainty, but it does not instruct that a thorough investigation of every); llm_logical_flow: segment 13: mixes a statistic about US venture-funded companies and GDP with a survey of Indian founders from IncFerty without a logical bridge, creating a jarring jump.; segment 14 and 15: abrupt mention of 'Minus Zero' and 'Shuttle' with a source 'Minute' which is not properly contextualized, leading to an incoherent narrative jump.; segment 25: mentions Character AI facing lawsuits without stating the year or the source publisher properly in text, creating an isolated factual fragment.; llm_usefulness: segment 20: repeats the exact same lesson about serial entrepreneurs learning from past mistakes already covered in segment 18 without adding new information.; segment 21: repeats Nitin Nair's point about profitability vs future promises already stated in segment 18.; segment 29: repeats the exact high-failure-rate risk of venture capital already stated in segment 0 and segment 28.; llm_no_filler: segment 27: states 'Such situations can put investors' capital at risk' which is a vague and filler-like truism given the context of high failure rates.; segment 31: contains generic filler phrases like 'बाज़ार की इन अनिश्चितताओं को समझकर ही...' and 'सूझबूझ और सावधानी ही... सबसे बड़ा हथियार है' which add no new factual instruction.",
-          "at": "2027-01-01T21:32:16+00:00"
-        },
-        {
-          "slug": "opportunity-tariffs-and-shifting-global-trade",
-          "subject": "Tariffs and shifting global trade",
-          "reason": "Script failed review: llm_logical_flow: segment 23: abruptly introduces ONDC and e-commerce seller integration, which has no logical connection to the preceding discussion on tariffs, copper, or global trade agreements.; segment 30: abruptly shifts to gold smuggling in Africa, breaking the flow from trade theory to practical market impacts.; llm_no_filler: segment 31: contains empty standard disclaimer phrases (\"यह सामान्य जानकारी है, निजी वित्तीय सलाह नहीं है...\") which violate the anti-filler rule.",
-          "at": "2027-01-01T21:35:38+00:00"
-        },
-        {
-          "slug": "opportunity-defence-drones-and-the-space-economy",
-          "subject": "Defence, drones and the space economy",
-          "reason": "Could not fit the script to 8-10 minutes (got 613s).",
-          "at": "2027-01-01T22:32:25+00:00"
-        },
-        {
-          "slug": "opportunity-semiconductors-and-chip-manufacturing",
-          "subject": "Semiconductors and chip manufacturing",
-          "reason": "Script failed review: required_sections: missing section 'conclusion'; last segment is not the conclusion; unsupported_claims: segment 27: \"सीएनबीसी की रिपोर्ट के अनुसार, दिसंबर दो हज़ार छब्बीस तक, ओरेकल ने ओपनएआई के कस्टम जलापीनो चिप्स खरीदने के लिए ब्रॉडकॉम से पंद्रह दशमलव सात बिलियन अमेरिकी डॉलर तक का कर्ज लेने की व्यवस्था की, जिन्हें वे बाद में ओपनएआई को पट्टे पर देंगे।\" (According to CNBC source S3, Oracle reported no outstanding borrowings under the agreement as of Nov. 30, 2026, but the source does not state that Oracle comple) || segment 37: \"दिसंबर दो हज़ार छब्बीस में अमेरिकी कांग्रेस द्वारा चीन और अन्य विरोधियों को सेमीकंडक्टर चिप विनिर्माण उपकरण की बिक्री को प्रतिबंधित करने के लिए निर्यात नियंत्रण आधुनिकीकरण अधिनियम सर्वसम्मति से पारित किया गया था।\" (Source S6 states that the Export Controls Modernization Act was passed unanimously by Congress, but does not explicitly state the month as December 2026 for its); llm_no_filler: segment 1: आइए देखें कि इस वैश्विक अवसर के पीछे की पूरी प्रक्रिया और तकनीक क्या है। (introductory channel filler)",
-          "at": "2027-01-01T22:35:04+00:00"
-        },
-        {
-          "slug": "opportunity-infrastructure-and-construction",
-          "subject": "Infrastructure and construction",
-          "reason": "Script failed review: predictions_are_hedged: segment 12: prediction stated without hedging words; unsupported_claims: segment 12: \"विकिपीडिया के अनुसार, सड़क निर्माण की रफ़्तार साल दो हज़ार बीस में छतीस किलोमीटर प्रतिदिन थी।\" (Source S12 states that the highway construction pace post 2019 was 36 km per day in 2020, but it does not attribute this specific figure to Wikipedia.) || segment 12: \"इसके बाद, विकिपीडिया के अनुसार, नितिन गडकरी का लक्ष्य साल दो हज़ार बाइस से दो हज़ार तेरह के दौरान इस गति को अड़सठ किलोमीटर प्रतिदिन तक ले जाने का था और इसके लिए पच्चीस हजार किलोमीटर का लक्ष्य रखा गया था।\" (Source S12 states the timeframe as 2022-23 (two thousand twenty-two to twenty-three), not two thousand twenty-two to two thousand thirteen.)",
-          "at": "2027-01-01T22:38:07+00:00"
-        },
-        {
-          "slug": "opportunity-oil-gas-and-energy-commodities",
-          "subject": "Oil, gas and energy commodities",
-          "reason": "Script failed review: unsupported_claims: segment 1: \"इस उथल-पुथल के बीच एक आम इंसान के लिए असली अवसर कहां छिपा है?\" (स्रोत S2 और S3 में आम इंसान के लिए किसी अवसर का कोई उल्लेख या संकेत नहीं है।)",
-          "at": "2027-01-02T10:56:03+00:00"
-        },
-        {
-          "slug": "opportunity-cybersecurity",
-          "subject": "Cybersecurity",
-          "reason": "Script failed review: claims_have_valid_sources: segment 34: fact without source_ids; unsupported_claims: segment 7: \"योरस्टोरी और द हिंदू बिजनेसलाइन के अनुसार 1 जनवरी 2027 को भारतीय रिज़र्व बैंक ने घोषणा की कि वह अनुबंध के आधार पर एआई और सूचना सुरक्षा प्रमुखों की भर्ती कर रहा है।\" (The Hindu BusinessLine (S7) does not report that the RBI announced hiring for AI and information security chiefs on contract; it only mentions foreign capital, ) || segment 16: \"स्वास्थ्य सेवा से लेकर ऊर्जा और आईटी तक, ये उदाहरण बताते हैं कि किस तरह रैनसमवेयर बड़ी बुनियादी सुविधाओं को पूरी तरह ठप्प कर सकता है।\" (Wikipedia (S10) does not state that the cited examples (Colonial Pipeline, WannaCry, etc.) completely shut down major infrastructure, nor does it describe an IT) || segment 17: \"जैसे-जैसे डिजिटल सुरक्षा पर खर्च बढ़ रहा है, यह उद्योग निवेशकों और तकनीकी पेशेवरों दोनों के लिए नए अवसर पैदा कर रहा है।\" (Neither Mint (S3) nor Mint (S8) states that the cybersecurity industry is creating new opportunities for tech professionals; S3 only discusses cybersecurity sto) || segment 26: \"इसलिए कर्मचारियों और आम लोगों को डिजिटल हाइजीन यानी सुरक्षित डिजिटल आदतों और यूजर सिक्योरिटी की नियमित ट्रेनिंग देना बेहद जरूरी है।\" (S9 only states that the end-user is widely recognized as the weakest link and describes digital hygiene (related to end-user training) as a fundamental principl) || segment 34: \"इसलिए इस क्षेत्र में अवसरों का मूल्यांकन करते समय बाजार के अस्थायी उत्साह से बचकर धैर्य और बुनियादी तथ्यों को समझना ही समझदारी है।\" (This segment is marked claim_kind=fact with no cited sources (sources=-), so no supplied source supports its claim that market enthusiasm is temporary ('अस्थायी); llm_logical_flow: segment 0: opens abruptly with 'इस अचानक आई तेजी' without first establishing what surge, trend, or topic is being discussed.; segment 2: refers to 'ये लगातार होती घटनाएं' and cites banks and manufacturing, even though only one AI-tool breach (Plaud) was mentioned in segment 1.; segment 13: jumps abruptly from RBI's 2027 hiring notification (segments 7–12) back to textbook ransomware definitions and 2017–2021 attacks without a transition.; segment 24: uses 'इसलिए' (therefore) to state a security-strategy recommendation directly after describing Zscaler's 2018 IPO in segment 23, which does not logically follow.; segment 31: uses Microsoft's July 2014 layoff to prove current operational risks in a narrative referencing 2026–2027 events, creating an awkward chronological jump.; segment 33: places the general disclaimer before the closing takeaway in segment 34, interrupting the conclusion.; llm_no_filler: segment 10: includes overly granular job-posting bureaucracy (grade equivalences, Mumbai location, February 6 deadline) that pads the script rather than advancing the cybersecurity opportunity narrative.; segment 19: adds biographical trivia about Jay Chaudhry's 1958 birthplace, village, family background, and scholarship that is unnecessary for evaluating the opportunity.; segment 24: offers a generic platitude about continuously updating security strategies that adds no new information.; segment 34: repeats the same caution about avoiding hype and checking fundamentals already made in segment 27.",
-          "at": "2027-01-02T11:45:43+00:00"
-        },
-        {
-          "slug": "opportunity-manufacturing-and-supply-chain-shift",
-          "subject": "Manufacturing and supply-chain shift",
-          "reason": "Script failed review: claims_have_valid_sources: segment 26: possibility without source_ids; required_sections: missing section 'intro'; llm_usefulness: segment 17: gives vague advice to rely on long-term preparation and strong fundamentals without telling the viewer what specific skills to learn or what to check before acting; segment 19: states a general mindset about interconnected supply chains without concrete steps on how an ordinary viewer can evaluate opportunities or start small; segment 23: mentions regulatory and tax risks too broadly without naming any concrete example or explaining what a viewer should verify; segment 26: closes with vague phrasing ('सही जानकारी, ज़रूरी कौशल और संतुलित नज़रिए') instead of actionable practical steps; llm_no_filler: segment 3: repeats the 44% European companies China-import disruption statistic already stated in segment 0; segment 7: repeats the 2017-18 to 2025-26 Indian iron ore production increase already given in segment 6 before moving to the logistics plan; segment 20: pure transition line ('अब बात उन जोखिमों की...') that adds no information; segment 26: generic, empty closing platitude that adds no new insight",
-          "at": "2027-01-02T11:58:09+00:00"
-        }
-      ],
-      "kind": "opportunity",
-      "language": "hi",
-      "updated": "2027-01-02T11:58:09+00:00"
+      "kind": "documentary",
+      "language": "en",
+      "slug": "documentary-gautam-adani",
+      "subject": "Gautam Adani",
+      "title": "The Wealth Story of Gautam Adani: How the Fortune Was Built",
+      "duration": 561.3,
+      "video": "./work/local-publish-192121/video/documentary-gautam-adani.mp4",
+      "published": true,
+      "video_id": "gDISSzEvwCo",
+      "url": "https://www.youtube.com/watch?v=gDISSzEvwCo",
+      "proof": {
+        "checked": true,
+        "exists": true,
+        "privacy": "public",
+        "requested_privacy": "public",
+        "upload_status": "processed",
+        "processing_status": "succeeded",
+        "problems": [],
+        "note": "title corrected after upload (was: How Gautam Adani Built Their Wealth)",
+        "checked_at": "2027-01-02T14:26:06+00:00"
+      }
     }
   }
 }

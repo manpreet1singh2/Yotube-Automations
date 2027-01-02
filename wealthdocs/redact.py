@@ -3,6 +3,8 @@
 `mask_values` replaces the exact value of every configured secret; it is safe for any text, also research data.
 `scrub` also removes what merely looks like a credential (name=value pairs, Bearer tokens, URL query strings); use it
 only on failure reasons and error text, never on research or history data whose links must stay intact.
+`hide_paths` shortens this machine's folders (project folder, home folder), so a committed file does not name the
+account of whoever ran the pipeline.
 """
 from __future__ import annotations
 
@@ -53,4 +55,38 @@ def scrub(text: str, cfg: Optional[Any] = None) -> str:
     text = _BEARER.sub("Bearer " + MASK, text)
     text = _PAIR.sub(lambda m: m.group(1) + "=" + MASK, text)
     text = _URL_QUERY.sub(lambda m: m.group(1), text)
+    return text
+
+
+def _folder_pattern(folder: str) -> Optional["re.Pattern"]:
+    folder = str(folder or "").rstrip("/\\")
+    if len(folder.strip("/\\")) < 3:  # "", "/", "C:": far too short to replace safely
+        return None
+    # Only a whole path: not the same letters inside a link ("https://site.example/home/runner-up") or a longer name.
+    return re.compile(r"(?<![A-Za-z0-9._~/\\-])" + re.escape(folder) + r"(?![A-Za-z0-9._~-])")
+
+
+def hide_paths(text: str, root: Optional[Any] = None) -> str:
+    """Write the project folder as "." and the home folder as "~" wherever a full path of this machine appears.
+
+    For text that is committed to the public repository (history.json): a full path names the account and the
+    folders of whoever ran the pipeline, and a reader needs neither. Links are left alone.
+    """
+    text = "" if text is None else str(text)
+    places = []
+    if root:
+        places.append((str(root), "."))
+        try:
+            resolved = os.path.realpath(str(root))
+        except OSError:
+            resolved = ""
+        if resolved and resolved != str(root):
+            places.append((resolved, "."))
+    home = os.path.expanduser("~")
+    if home and home != "~":
+        places.append((home, "~"))
+    for folder, short in sorted(places, key=lambda item: len(item[0]), reverse=True):  # the project folder before home
+        pattern = _folder_pattern(folder)
+        if pattern is not None and folder.rstrip("/\\") in text:
+            text = pattern.sub(lambda _m, s=short: s, text)
     return text

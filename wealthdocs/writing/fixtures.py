@@ -91,7 +91,7 @@ def build_fixture(cfg: Any, pack: ResearchPack) -> Script:
     lang, kind, subject = topic.language, topic.kind, topic.subject
     segs = _segments(pack, _rows(kind, lang), lang)
     if lang == "en":
-        title = ("How %s Built Their Wealth: The Documented Story" if kind == "documentary" else "%s: Opportunities and Risks Explained") % subject
+        title = ("The Wealth Story of %s: The Documented Story" if kind == "documentary" else "%s: Opportunities and Risks Explained") % subject
         desc = ("A calm, source-based look at %s: what is documented, what is opinion, and what ordinary viewers can learn. General information only, not financial advice." % subject)
         tags = ["wealth", "money", "business", subject.lower(), "documentary" if kind == "documentary" else "opportunities"]
         thumb = "THE REAL STORY" if kind == "documentary" else "WHAT TO KNOW"
