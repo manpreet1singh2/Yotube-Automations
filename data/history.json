@@ -52,7 +52,7 @@
       "date": "2027-01-02",
       "published": false,
       "failed": true,
-      "reason": "No subject could be turned into a video: Defence, drones and the space economy: Could not fit the script to 8-10 minutes (got 613s).; Semiconductors and chip manufacturing: Script failed review: required_sections: missing section 'conclusion'; last segment is not the conclusion; unsupported_claims: segment 27: \"सीएनबीसी की रिपोर्ट के अनुसार, दिसंबर दो हज़ार छब्बीस तक, ओरेकल ने ओपनएआई के कस्टम जलापीनो चिप्स खरीदने के लिए ब्रॉडकॉम से पंद्रह दशमलव सात बिलियन अमेरिकी डॉलर तक का कर्ज लेने की व्यवस्था",
+      "reason": "No subject could be turned into a video: Oil, gas and energy commodities: Script failed review: unsupported_claims: segment 1: \"इस उथल-पुथल के बीच एक आम इंसान के लिए असली अवसर कहां छिपा है?\" (स्रोत S2 और S3 में आम इंसान के लिए किसी अवसर का कोई उल्लेख या संकेत नहीं है।); Cybersecurity: Script failed review: claims_have_valid_sources: segment 34: fact without source_ids; unsupported_claims: segment 7: \"योरस्टोरी और द हिंदू बिजनेसलाइन के अनुसार 1 जनवरी 2027 को भारतीय रिज़र्व बैंक ने घोषणा की कि वह ",
       "attempts": [
         {
           "slug": "opportunity-renewable-energy-investments",
@@ -107,11 +107,29 @@
           "subject": "Infrastructure and construction",
           "reason": "Script failed review: predictions_are_hedged: segment 12: prediction stated without hedging words; unsupported_claims: segment 12: \"विकिपीडिया के अनुसार, सड़क निर्माण की रफ़्तार साल दो हज़ार बीस में छतीस किलोमीटर प्रतिदिन थी।\" (Source S12 states that the highway construction pace post 2019 was 36 km per day in 2020, but it does not attribute this specific figure to Wikipedia.) || segment 12: \"इसके बाद, विकिपीडिया के अनुसार, नितिन गडकरी का लक्ष्य साल दो हज़ार बाइस से दो हज़ार तेरह के दौरान इस गति को अड़सठ किलोमीटर प्रतिदिन तक ले जाने का था और इसके लिए पच्चीस हजार किलोमीटर का लक्ष्य रखा गया था।\" (Source S12 states the timeframe as 2022-23 (two thousand twenty-two to twenty-three), not two thousand twenty-two to two thousand thirteen.)",
           "at": "2027-01-01T22:38:07+00:00"
+        },
+        {
+          "slug": "opportunity-oil-gas-and-energy-commodities",
+          "subject": "Oil, gas and energy commodities",
+          "reason": "Script failed review: unsupported_claims: segment 1: \"इस उथल-पुथल के बीच एक आम इंसान के लिए असली अवसर कहां छिपा है?\" (स्रोत S2 और S3 में आम इंसान के लिए किसी अवसर का कोई उल्लेख या संकेत नहीं है।)",
+          "at": "2027-01-02T10:56:03+00:00"
+        },
+        {
+          "slug": "opportunity-cybersecurity",
+          "subject": "Cybersecurity",
+          "reason": "Script failed review: claims_have_valid_sources: segment 34: fact without source_ids; unsupported_claims: segment 7: \"योरस्टोरी और द हिंदू बिजनेसलाइन के अनुसार 1 जनवरी 2027 को भारतीय रिज़र्व बैंक ने घोषणा की कि वह अनुबंध के आधार पर एआई और सूचना सुरक्षा प्रमुखों की भर्ती कर रहा है।\" (The Hindu BusinessLine (S7) does not report that the RBI announced hiring for AI and information security chiefs on contract; it only mentions foreign capital, ) || segment 16: \"स्वास्थ्य सेवा से लेकर ऊर्जा और आईटी तक, ये उदाहरण बताते हैं कि किस तरह रैनसमवेयर बड़ी बुनियादी सुविधाओं को पूरी तरह ठप्प कर सकता है।\" (Wikipedia (S10) does not state that the cited examples (Colonial Pipeline, WannaCry, etc.) completely shut down major infrastructure, nor does it describe an IT) || segment 17: \"जैसे-जैसे डिजिटल सुरक्षा पर खर्च बढ़ रहा है, यह उद्योग निवेशकों और तकनीकी पेशेवरों दोनों के लिए नए अवसर पैदा कर रहा है।\" (Neither Mint (S3) nor Mint (S8) states that the cybersecurity industry is creating new opportunities for tech professionals; S3 only discusses cybersecurity sto) || segment 26: \"इसलिए कर्मचारियों और आम लोगों को डिजिटल हाइजीन यानी सुरक्षित डिजिटल आदतों और यूजर सिक्योरिटी की नियमित ट्रेनिंग देना बेहद जरूरी है।\" (S9 only states that the end-user is widely recognized as the weakest link and describes digital hygiene (related to end-user training) as a fundamental principl) || segment 34: \"इसलिए इस क्षेत्र में अवसरों का मूल्यांकन करते समय बाजार के अस्थायी उत्साह से बचकर धैर्य और बुनियादी तथ्यों को समझना ही समझदारी है।\" (This segment is marked claim_kind=fact with no cited sources (sources=-), so no supplied source supports its claim that market enthusiasm is temporary ('अस्थायी); llm_logical_flow: segment 0: opens abruptly with 'इस अचानक आई तेजी' without first establishing what surge, trend, or topic is being discussed.; segment 2: refers to 'ये लगातार होती घटनाएं' and cites banks and manufacturing, even though only one AI-tool breach (Plaud) was mentioned in segment 1.; segment 13: jumps abruptly from RBI's 2027 hiring notification (segments 7–12) back to textbook ransomware definitions and 2017–2021 attacks without a transition.; segment 24: uses 'इसलिए' (therefore) to state a security-strategy recommendation directly after describing Zscaler's 2018 IPO in segment 23, which does not logically follow.; segment 31: uses Microsoft's July 2014 layoff to prove current operational risks in a narrative referencing 2026–2027 events, creating an awkward chronological jump.; segment 33: places the general disclaimer before the closing takeaway in segment 34, interrupting the conclusion.; llm_no_filler: segment 10: includes overly granular job-posting bureaucracy (grade equivalences, Mumbai location, February 6 deadline) that pads the script rather than advancing the cybersecurity opportunity narrative.; segment 19: adds biographical trivia about Jay Chaudhry's 1958 birthplace, village, family background, and scholarship that is unnecessary for evaluating the opportunity.; segment 24: offers a generic platitude about continuously updating security strategies that adds no new information.; segment 34: repeats the same caution about avoiding hype and checking fundamentals already made in segment 27.",
+          "at": "2027-01-02T11:45:43+00:00"
+        },
+        {
+          "slug": "opportunity-manufacturing-and-supply-chain-shift",
+          "subject": "Manufacturing and supply-chain shift",
+          "reason": "Script failed review: claims_have_valid_sources: segment 26: possibility without source_ids; required_sections: missing section 'intro'; llm_usefulness: segment 17: gives vague advice to rely on long-term preparation and strong fundamentals without telling the viewer what specific skills to learn or what to check before acting; segment 19: states a general mindset about interconnected supply chains without concrete steps on how an ordinary viewer can evaluate opportunities or start small; segment 23: mentions regulatory and tax risks too broadly without naming any concrete example or explaining what a viewer should verify; segment 26: closes with vague phrasing ('सही जानकारी, ज़रूरी कौशल और संतुलित नज़रिए') instead of actionable practical steps; llm_no_filler: segment 3: repeats the 44% European companies China-import disruption statistic already stated in segment 0; segment 7: repeats the 2017-18 to 2025-26 Indian iron ore production increase already given in segment 6 before moving to the logistics plan; segment 20: pure transition line ('अब बात उन जोखिमों की...') that adds no information; segment 26: generic, empty closing platitude that adds no new insight",
+          "at": "2027-01-02T11:58:09+00:00"
         }
       ],
       "kind": "opportunity",
       "language": "hi",
-      "updated": "2027-01-01T22:38:07+00:00"
+      "updated": "2027-01-02T11:58:09+00:00"
     }
   }
 }
