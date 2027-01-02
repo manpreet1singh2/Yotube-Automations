@@ -33,8 +33,15 @@ def _voice_id(cfg, engine: str, language: str) -> str:
     return engine
 
 
+def normalizer_version() -> str:
+    from .text import NORMALIZER_VERSION
+    return NORMALIZER_VERSION
+
+
 def cache_key(cfg, engine: str, language: str, text: str) -> str:
-    raw = "|".join([CACHE_VERSION, engine, _voice_id(cfg, engine, language), language, text])
+    # NORMALIZER_VERSION: the spoken form of numbers etc. is derived from `text`, so a normaliser change must
+    # invalidate cached audio (on disk and in the GitHub Actions cache).
+    raw = "|".join([CACHE_VERSION, normalizer_version(), engine, _voice_id(cfg, engine, language), language, text])
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 

@@ -55,32 +55,72 @@ def _cut(text: str, limit: int) -> str:
     return cut.rsplit(" ", 1)[0] + " ..."
 
 
+_DROP_SECTIONS = _JUNK_SECTIONS | {"in popular culture", "awards and honors", "awards and honours", "honors",
+                                   "honours", "awards", "publications", "works", "filmography", "discography",
+                                   "selected works", "accolades", "recognition", "references and notes", "citations"}
+_HIGH = re.compile(r"early|childhood|background|education|career|found|business|compan|history|rise|expan|acqui|"
+                   r"turning|controvers|critic|legal|lawsuit|litigation|bankrupt|crisis|fail|setback|scandal|declin|"
+                   r"depart|resign|ousted|fired|return|invest|wealth|net worth|leadership|strategy|innovation|"
+                   r"competition|investigation|dispute|challenge|downturn|recession|crash|merger|ipo|growth|"
+                   r"success|product|ventures?", re.I)
+_LOW = re.compile(r"personal life|family|philanthrop|charit|legacy|politic|views|health|death|hobb|"
+                  r"residence|relationships|private life|religion|speeches", re.I)
+
+
+def _level(heading: str) -> int:
+    m = re.match(r"(=+)", heading)
+    return len(m.group(1)) if m else 1
+
+
+def _weight(heading: str) -> str:
+    name = re.sub(r"=", "", heading).strip()
+    if _LOW.search(name) and not _HIGH.search(name):
+        return "low"
+    return "high" if _HIGH.search(name) else "normal"
+
+
 def trim_article(text: str, limit: int = PER_SOURCE_LIMIT) -> str:
-    """Keep the section structure and drop boilerplate sections. When the article is too long,
-    every section keeps a share proportional to its size, so the whole story stays covered."""
-    parts = []
+    """Section-aware trim. Drops boilerplate and trivia sections, then gives every remaining section a
+    guaranteed share (more for early life, founding, career, setbacks and legal/controversy sections, less
+    for personal life and honours) and spreads the rest by size. Output keeps the article's order and
+    headings, so late sections (failures, comebacks) are never cut off by a simple head truncation."""
+    secs = []  # [heading, body, level, class]
     for heading, body in split_sections(text):
         name = re.sub(r"=", "", heading).strip().lower()
-        if name in _JUNK_SECTIONS:
+        if name in _DROP_SECTIONS:
             continue
-        parts.append((heading, body))
-    # drop headings with no body and no children (empty sections)
-    kept = [(h, b) for h, b in parts if b or not h]
-    total = sum(len(h) + len(b) + 3 for h, b in kept)
-    if total <= limit:
-        budget = {i: len(b) for i, (_, b) in enumerate(kept)}
-    else:
-        overhead = sum(len(h) + 3 for h, _ in kept)
-        avail = max(limit - overhead, limit // 2)
-        body_total = max(1, sum(len(b) for _, b in kept))
-        budget = {}
-        for i, (_, b) in enumerate(kept):
-            share = int(avail * len(b) / body_total)
-            budget[i] = min(len(b), max(share, 350 if i else 700))
+        secs.append([heading, body, _level(heading) if heading else 0, _weight(heading) if heading else "lead"])
+    # keep an empty heading only when a deeper sub-section follows it
+    kept = []
+    for i, (h, b, lvl, cls) in enumerate(secs):
+        if b or not h:
+            kept.append([h, b, lvl, cls])
+        elif i + 1 < len(secs) and secs[i + 1][2] > lvl:
+            kept.append([h, b, lvl, cls])
+    overhead = sum(len(h) + 3 for h, _, _, _ in kept)
+    if overhead + sum(len(b) for _, b, _, _ in kept) <= limit:
+        return "\n\n".join(((h + "\n") if h else "") + b for h, b, _, _ in kept).strip()
+    avail = max(limit - overhead, limit // 2)
+    floor_for = {"lead": 1800, "high": 800, "normal": 450, "low": 220}
+    budget = [min(len(b), floor_for[c]) for _, b, _, c in kept]
+    if sum(budget) > avail:  # very many sections: shrink the floors evenly, never below 150 characters
+        scale = avail / float(sum(budget))
+        budget = [min(len(b), max(150, int(x * scale))) for x, (_, b, _, _) in zip(budget, kept)]
+    mult = {"lead": 1.0, "high": 2.0, "normal": 1.0, "low": 0.35}
+    for _ in range(6):  # hand out what is left, in proportion to unused text x importance
+        spare = avail - sum(budget)
+        if spare <= 50:
+            break
+        want = [(len(b) - x) * mult[c] for x, (_, b, _, c) in zip(budget, kept)]
+        total = sum(want)
+        if total <= 0:
+            break
+        for i, w in enumerate(want):
+            budget[i] = min(len(kept[i][1]), budget[i] + int(spare * w / total))
     out = []
-    for i, (h, b) in enumerate(kept):
-        body = _cut(b, budget[i]) if len(b) > budget[i] else b
-        out.append((h + "\n" if h else "") + body)
+    for (h, b, _, _), cap in zip(kept, budget):
+        body = _cut(b, cap) if len(b) > cap else b
+        out.append(((h + "\n") if h else "") + body)
     result = "\n\n".join(out).strip()
     return _cut(result, limit) if len(result) > limit else result
 

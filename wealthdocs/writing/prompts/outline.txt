@@ -1,7 +1,7 @@
 Plan a {{KIND}} video about: {{SUBJECT}}. Language of the video: {{LANGUAGE}}. About {{N_SEGMENTS}} segments in total.
 Source legend: {{LEGEND}}
 
-You are a story editor. Build a LOGICAL STORY, not a list of facts. Each beat must answer a question the viewer has at that point and lead to the next beat (cause and effect, "so", "but", "then"). Group related facts into one beat. Use ONLY the facts below (ids F1..). Facts that do not serve the story are left out.
+You are a story editor. Build a LOGICAL STORY, not a list of facts. Each beat must answer a question the viewer has at that point and lead to the next beat (cause and effect, "so", "but", "then"). Group related facts into one beat. Use ONLY the facts below (ids F1..). Facts that do not serve the story are left out, and recent news belongs in the body (before lessons and conclusion), never after them.
 
 Required arc:
 {{ARC}}

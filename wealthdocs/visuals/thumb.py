@@ -8,7 +8,7 @@ from typing import List, Optional
 from PIL import Image, ImageEnhance, ImageOps
 
 from ..models import Script, VisualAsset
-from . import cards, media
+from . import cards, commons, media
 from .text import Typeface, draw_text, fit_text
 
 log = logging.getLogger("wealthdocs.visuals")
@@ -28,7 +28,9 @@ def pick_image(script: Script, assets: List[VisualAsset]) -> Optional[VisualAsse
         kind = kinds.get(a.segment, "")
         if kind not in ("person", "company"):
             continue
-        rank = (0 if kind == "person" else 1, a.segment)
+        from urllib.parse import unquote
+        group = commons.is_group_title(unquote(a.source_url.rsplit("/", 1)[-1]).replace("_", " ")) if a.source_url else False
+        rank = (1 if group else 0, 0 if kind == "person" else 1, a.segment)  # solo portraits first
         if best_rank is None or rank < best_rank:
             best, best_rank = a, rank
     return best

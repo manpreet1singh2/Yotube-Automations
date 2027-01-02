@@ -8,8 +8,8 @@ from ..models import CLAIM_KINDS, SECTIONS, VISUAL_KINDS, Check, ResearchPack, S
 from . import rules
 
 SOURCED_KINDS = ("fact", "opinion", "prediction", "possibility")
-CURRENCY_FIGURE = re.compile(r"(\$|€|₹|£|\bpercent\b|\bper cent\b|\bmillions?\b|\bbillions?\b|\btrillions?\b|\d\s*(?:%|dollars|thousand)|\bthousand dollars\b)", re.I)
-YEAR = re.compile(r"\b(1[5-9]\d\d|20\d\d)s?\b|\bas of\b|\b(?:last|this|next|coming) (?:year|fiscal year|decade)\b|\b(?:early|late|mid)[- ]?(?:1[5-9]|20)\d0s\b", re.I)
+CURRENCY_FIGURE = re.compile(r"((?<![\u0900-\u097F])(?:प्रतिशत|अरब|करोड़|लाख|मिलियन|बिलियन|ट्रिलियन|डॉलर|रुपये)(?![\u0900-\u097F])|\$|€|₹|£|\bpercent\b|\bper cent\b|\bmillions?\b|\bbillions?\b|\btrillions?\b|\d\s*(?:%|dollars|thousand)|\bthousand dollars\b)", re.I)
+YEAR = re.compile(r"\b(1[5-9]\d\d|20\d\d)s?\b|\bas of\b|\bहाल ही\b|इस वर्ष|पिछले वर्ष|अगले वर्ष|\b(?:last|this|next|coming) (?:year|fiscal year|decade)\b|\b(?:early|late|mid)[- ]?(?:1[5-9]|20)\d0s\b", re.I)
 
 
 def target_words(cfg: Any, language: str) -> float:
@@ -25,16 +25,18 @@ def _fail(name: str, items: List[str], ok_detail: str = "") -> Check:
 
 def language_script(script: Script) -> Check:
     bad = []
+    other = re.compile(r"[\u0250-\u08FF\u0980-\uFFFF]")  # any script except Latin, Devanagari and general punctuation
     for seg in script.segments:
         text = seg.narration
         dev = len(rules.DEVANAGARI.findall(text))
         lat = len(rules.LATIN.findall(text))
-        total = dev + lat
-        if not total:
-            continue
+        stray = [c for c in other.findall(text) if not ("\u2000" <= c <= "\u206F" or "\u20A0" <= c <= "\u20CF" or c in "\u2122\u00a0")]
+        if stray:
+            bad.append("segment %d: characters from another script %r" % (seg.index, "".join(stray[:6])))
         if script.language == "hi":
-            if dev / total < 0.9:
-                bad.append("segment %d: not Devanagari Hindi (Roman letters present): %s" % (seg.index, text[:90]))
+            if lat:
+                words = re.findall(r"[A-Za-z][A-Za-z'-]*", text)
+                bad.append("segment %d: Roman-script words in Hindi narration (write them in Devanagari): %s" % (seg.index, ", ".join(words[:5])))
         elif dev:
             bad.append("segment %d: Devanagari in English script" % seg.index)
     head = script.title + " " + script.thumbnail_text
@@ -45,15 +47,102 @@ def language_script(script: Script) -> Check:
     return _fail("language_script", bad)
 
 
+_SYMBOLS_OK = "%$\u20b9\u20ac\u00a3"  # the audio normaliser reads these as words in both languages
+_BAD_FORMS = [
+    (re.compile(r"\d{1,3},\d{2},\d{3}"), "Indian digit grouping (write 125000 or '1.25 लाख')"),
+    (re.compile(r"\b\d{4}s\b"), "decade like 1990s (write 'the 1990s' in English, '1990 के दशक' in Hindi)"),
+    (re.compile(r"\d+वीं|\d+वें|\d+वां|\d+वाँ"), "ordinal with digits (spell the ordinal in words)"),
+    (re.compile(r"\d\.\d*0\b"), "decimal with a trailing zero (write 144.7, not 144.70)"),
+]
+
+
 def tts_friendly(script: Script) -> Check:
+    """Years, amounts and percentages are written as digits; the audio module speaks them. Only forms it
+    cannot read are rejected (see wealthdocs/audio/text.py)."""
     bad = []
     for seg in script.segments:
         t = seg.narration
-        if re.search(r"[%$€₹£&@#*/=<>]", t):
-            bad.append("segment %d: symbol that a voice may misread (write it as words)" % seg.index)
-        elif script.language == "hi" and re.search(r"[0-9]", t):
-            bad.append("segment %d: digits in Hindi narration (spell numbers in Devanagari words)" % seg.index)
+        syms = [c for c in re.findall(r"[%$€₹£&@#*/=<>]", t) if c not in _SYMBOLS_OK]
+        if syms:
+            bad.append("segment %d: symbol %s that a voice may misread (write it as words)" % (seg.index, "".join(syms[:3])))
+            continue
+        for pat, why in _BAD_FORMS:
+            if script.language == "en" and pat is _BAD_FORMS[1][0]:
+                continue  # the English normaliser reads 1990s correctly
+            if pat.search(t):
+                bad.append("segment %d: %s" % (seg.index, why))
+                break
     return _fail("numbers_readable_by_voice", bad)
+
+
+_NUM_RE = re.compile(r"\d+(?:[.,]\d+)*")
+_DEV_DIGITS = str.maketrans("\u0966\u0967\u0968\u0969\u096a\u096b\u096c\u096d\u096e\u096f", "0123456789")
+
+
+def _numbers(text: str) -> set:
+    out = set()
+    for tok in _NUM_RE.findall(text.translate(_DEV_DIGITS)):
+        tok = tok.replace(",", "")
+        try:
+            out.add(float(tok))
+        except ValueError:
+            continue
+    return out
+
+
+_NAME_WITH_DIGITS = re.compile(r"[A-Za-z][A-Za-z-]*\d+\b|\b\d+(?:st|nd|rd|th)\b")  # CNBC-TV18, 17th: not figures
+
+
+def numbers_match_sources(script: Script, pack: ResearchPack) -> Check:
+    """Every year and number (except tiny whole numbers) in ANY segment, lessons included, must occur in a cited
+    source (text, title, date) or data point; a segment with such a number and no source fails. Catches transcription
+    slips such as 2013 for 2023 with no LLM call."""
+    cache = {}
+    bad = []
+    for seg in script.segments:
+        wanted = [n for n in _numbers(_NAME_WITH_DIGITS.sub(" ", seg.narration)) if not (n == int(n) and n <= 10)]
+        if not wanted:
+            continue
+        hay = set()
+        for sid in seg.source_ids:
+            src = pack.source(sid)
+            if src is None:
+                continue
+            if sid not in cache:
+                extra = " ".join("%s %s" % (d.get("label", ""), d.get("value", "")) for d in pack.data_points if d.get("source_id") == sid)
+                cache[sid] = _numbers(" ".join([src.text, src.title, src.published, src.retrieved, extra]))
+            hay |= cache[sid]
+        missing = sorted(n for n in wanted if n not in hay)
+        if missing:
+            shown = ", ".join(("%d" % n) if n == int(n) else ("%g" % n) for n in missing[:4])
+            if not seg.source_ids:
+                bad.append("segment %d: number(s) %s but no source cited" % (seg.index, shown))
+            else:
+                bad.append("segment %d: number(s) %s not found in the cited source(s) %s" % (seg.index, shown, ",".join(seg.source_ids)))
+    return _fail("numbers_match_sources", bad)
+
+
+_ATTRIB_EN = ("according to", "reported", "reports", "said", "says", "stated", "estimated", "estimates", "announced", "told", "wrote", "noted", "described",
+              "recorded", "published", "revealed", "per ")
+_ATTRIB_HI = ("के अनुसार", "ने बताया", "ने कहा", "रिपोर्ट", "अनुमान", "ने घोषणा", "का कहना", "के मुताबिक", "ने लिखा", "के हवाले")
+_FIGURE_ANY = re.compile(r"\d{2,}|\d+\.\d+|\d\s*(?:%|percent)")
+
+
+def figures_attributed(script: Script, pack: ResearchPack) -> Check:
+    """A figure or date that rests on a single source must name that source in the narration."""
+    bad = []
+    marks = _ATTRIB_HI if script.language == "hi" else _ATTRIB_EN
+    for seg in script.segments:
+        if len(seg.source_ids) != 1 or seg.claim_kind not in SOURCED_KINDS:
+            continue
+        if not _FIGURE_ANY.search(_NAME_WITH_DIGITS.sub(" ", seg.narration)):
+            continue
+        src = pack.source(seg.source_ids[0])
+        low = seg.narration.lower()
+        names = [x.lower() for x in ((src.publisher, src.title) if src else ()) if x]
+        if not (any(m in low for m in marks) or any(n in low for n in names)):
+            bad.append("segment %d: figure or date from a single source without 'according to ...': %s" % (seg.index, seg.narration[:70]))
+    return _fail("single_source_figures_attributed", bad)
 
 
 def word_count(cfg: Any, script: Script) -> Check:
@@ -218,8 +307,6 @@ def disclaimer(script: Script) -> Check:
 
 
 def figure_dates(script: Script) -> Check:
-    if script.language != "en":
-        return Check("figures_carry_dates", True, "checked by the LLM review for Hindi")
     bad = []
     for seg in script.segments:
         if seg.claim_kind in ("fact", "opinion") and CURRENCY_FIGURE.search(seg.narration) and not YEAR.search(seg.narration):
@@ -229,5 +316,6 @@ def figure_dates(script: Script) -> Check:
 
 def all_deterministic(cfg: Any, script: Script, pack: ResearchPack) -> List[Check]:
     return [language_script(script), tts_friendly(script), word_count(cfg, script), sources_valid(script, pack),
+            numbers_match_sources(script, pack), figures_attributed(script, pack),
             promises(script), hedging(script), repetition(script), title(script), sections(script),
             segment_fields(script), disclaimer(script), figure_dates(script)]

@@ -17,7 +17,7 @@ from ..models import NewsItem, ResearchPack, Source, Topic
 from . import article, evidence, net, themes, wiki
 from .clients import get_client
 from .errors import SourcesDown, SubjectFailed
-from .news import near_duplicate, search_news, title_tokens
+from .news import near_duplicate, publisher_key, search_news, title_tokens
 
 log = logging.getLogger("wealthdocs.research")
 
@@ -27,6 +27,8 @@ MIN_USEFUL = 300  # an encyclopedia source with less text than this is not worth
 MIN_NEWS = 20
 LOW_VALUE = 120  # news text shorter than this is a headline stub
 MAX_LOW_VALUE = 2
+MAX_NEWS_DOCUMENTARY = 3
+COMPANY_LIMIT = 6000
 
 
 class _Builder:
@@ -64,7 +66,14 @@ class _Builder:
         if name and not any(e["name"].casefold() == name.casefold() for e in self.entities):
             self.entities.append({"name": name, "type": typ, "wikipedia_title": wikipedia_title})
 
-    def finish(self, topic: Topic, min_sources: int) -> ResearchPack:
+    @staticmethod
+    def group(s: Source) -> str:
+        """Independence group: Wikipedia and Wikidata are one ecosystem; otherwise one group per publisher."""
+        if s.publisher in ("Wikipedia", "Wikidata") or "wikipedia.org" in s.url or "wikidata.org" in s.url:
+            return "wikimedia"
+        return publisher_key(s.publisher) or s.url.split("/")[2]
+
+    def finish(self, topic: Topic, min_sources: int, min_groups: int = 2) -> ResearchPack:
         kept: List[Source] = []
         total = 0
         for s in self.sources:  # priority order: earlier sources win the size budget
@@ -89,15 +98,24 @@ class _Builder:
             s.id = ids[s.id]
         points = [dict(p, source_id=ids[p["source_id"]]) for p in self.data_points if p["source_id"] in ids]
         pack = ResearchPack(topic=topic, sources=kept, data_points=points, entities=self.entities)
+        groups = {self.group(s) for s in kept}
+        outside = [s for s in kept if self.group(s) != "wikimedia" and len(s.text) >= LOW_VALUE]
+        problem = ""
         if len(kept) < min_sources:
-            msg = "only %d usable sources for '%s' (need %d)" % (len(kept), topic.subject, min_sources)
+            problem = "only %d usable sources for '%s' (need %d)" % (len(kept), topic.subject, min_sources)
+        elif len(groups) < min_groups or not outside:
+            problem = ("'%s' has no independent reporting: %d publisher group(s) (need %d, one outside Wikimedia "
+                       "with real text)" % (topic.subject, len(groups), min_groups))
+        if problem:
+            msg = problem
             if self.network_errors:
                 raise SourcesDown(msg + "; %d source requests failed (network or rate limit)" % self.network_errors)
             raise SubjectFailed(msg)
         return pack
 
 
-def _news_source(client, b: _Builder, item: NewsItem, fetch_pages: bool, variants: Optional[List[str]] = None) -> None:
+def _news_source(client, b: _Builder, item: NewsItem, fetch_pages: bool, variants: Optional[List[str]] = None,
+                 recent: bool = False) -> None:
     text, published = "", item.published
     if fetch_pages and not article.is_paywalled(item.url):
         try:
@@ -118,6 +136,10 @@ def _news_source(client, b: _Builder, item: NewsItem, fetch_pages: bool, variant
     if evidence.is_allegation(item.title, item.summary):
         who = item.publisher or "a news publisher"
         text = evidence.ALLEGATION_NOTE % (who, " on %s" % published[:10] if published else "") + "\n\n" + text
+    if recent:  # context for the writer: this is a development of the last days, not part of the life story
+        label = "RECENT DEVELOPMENT (%s%s): " % ("published " + published[:10] if published else "date unknown",
+                                                 ", " + item.publisher if item.publisher else "")
+        text = label + text
     b.add(item.title, item.url, item.publisher, "news", text, published)
 
 
@@ -244,21 +266,29 @@ def _documentary_pack(cfg: Config, llm, topic: Topic, client, b: _Builder) -> No
         if title in seen or len(seen) >= 3:
             continue
         seen.add(title)
-        cpage = _wiki_source(client, b, title, 8000)
+        cpage = _wiki_source(client, b, title, COMPANY_LIMIT)
         if cpage:
             b.entity(lab, "company", cpage["title"])
 
     items = list(topic.news)
-    for extra in search_news(cfg, topic.subject, client=client, limit=8):
+    for extra in search_news(cfg, topic.subject, client=client, limit=8, on_error=b.note_error):
         if all(extra.url != i.url for i in items):
             items.append(extra)
-    relevant = news_mentions(person, items)  # same filter used to choose the subject: whole name, word-bounded
+    company_names = [n for lab, t in company_titles for n in (lab, t)]
+    relevant = [i for i in news_mentions(person, items)  # whole name, word-bounded, business context if ambiguous
+                if evidence.is_primary_subject(i.title, variants, company_names)]  # about them, not in passing
+    if not relevant:  # not in the last days' headlines: look further back for independent reporting
+        for extra in search_news(cfg, topic.subject, client=client, limit=8, days=60, on_error=b.note_error):
+            if all(extra.url != i.url for i in items):
+                items.append(extra)
+        relevant = [i for i in news_mentions(person, items)
+                    if evidence.is_primary_subject(i.title, variants, company_names)]
     taken = 0
     for item in relevant:
-        if taken >= 5:
+        if taken >= MAX_NEWS_DOCUMENTARY:
             break
         before = len(b.sources)
-        _news_source(client, b, item, fetch_pages=not cfg.mock, variants=variants)
+        _news_source(client, b, item, fetch_pages=not cfg.mock, variants=variants, recent=True)
         taken += len(b.sources) - before
 
 
@@ -325,4 +355,4 @@ def build_pack(cfg: Config, llm, topic: Topic, client=None) -> ResearchPack:
         _documentary_pack(cfg, llm, topic, client, b)
     else:
         _opportunity_pack(cfg, llm, topic, client, b)
-    return b.finish(topic, int(cfg.get("research.min_sources", 3)))
+    return b.finish(topic, int(cfg.get("research.min_sources", 3)), int(cfg.get("research.min_publisher_groups", 2)))

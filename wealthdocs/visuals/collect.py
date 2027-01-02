@@ -16,7 +16,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from PIL import Image, ImageDraw, ImageFont
 
 from ..models import Script, Segment, VisualAsset
-from . import cards, cards_more, media
+from . import cards, cards_more, media, relevance
 from .commons import BudgetExceeded, Candidate, Client, Commons
 from .stock import Pexels, Pixabay, StockItem
 
@@ -61,6 +61,7 @@ class _Run:
         self.known: Set[str] = set()  # every distinct usable candidate seen so far
         self.bad: Set[str] = set()  # candidates that failed download or quality checks
         self.sources: Dict[str, Path] = {}
+        self.info: Dict[str, dict] = {}  # asset path -> metadata used for relevance checks
         self.t0 = time.time()
         budget = cfg.get("visuals.time_budget_seconds", DEFAULT_BUDGET)
         self.budget = float(DEFAULT_BUDGET if budget is None else budget)
@@ -180,6 +181,10 @@ class _Run:
                 out.extend(self.commons.for_query(seg.visual_query))
         seen, uniq = set(), []
         for c in sorted(out, key=lambda c: -c.score):
+            ok, _why, _risk = relevance.matches(seg, self.script, relevance.info_for(c))
+            if not ok:
+                self.bad.add(c.key)
+                continue
             if c.key not in seen and c.key not in self.bad:
                 seen.add(c.key)
                 uniq.append(c)
@@ -213,6 +218,7 @@ class _Run:
         except Exception as exc:
             log.warning("cannot process %s: %s", cand.title, exc)
             return None
+        self.info[str(out)] = relevance.info_for(cand)
         return VisualAsset(segment=seg.index, path=str(out), media="image", width=media.W, height=media.H,
                            description=cand.description[:200], author=cand.author, license=cand.license,
                            license_url=cand.license_url, source_url=cand.page_url, provider="commons")
@@ -441,13 +447,19 @@ def gather(cfg, script: Script, workdir) -> List[VisualAsset]:
             if run is None:
                 raise RuntimeError("no run state")
             got = _segment(run, seg, pos, slots, ordinal)
-            got = [a for a in got if asset_ok(a)]
+            got = [a for a in got if asset_ok(a) and relevance.matches(
+                seg, script, run.info.get(a.path), a.provider)[0]]
         except Exception as exc:
             log.warning("segment %s: falling back to cards (%s)", seg.index, exc)
             got = []
         if len(got) < slots or not got:
             got = _cards_only(cfg, script, seg, slots, ordinal, got)
         result.extend(got)
+    try:
+        if run is not None:
+            (run.dir / relevance.SIDECAR).write_text(json.dumps(run.info, ensure_ascii=False), encoding="utf-8")
+    except Exception as exc:
+        log.warning("could not write relevance.json: %s", exc)
     try:
         _write_credits(workdir, result)
     except Exception as exc:

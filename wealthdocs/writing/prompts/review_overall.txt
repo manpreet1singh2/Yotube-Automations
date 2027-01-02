@@ -1,6 +1,6 @@
 You are a strict editor reviewing the full narration of a {{KIND}} video about {{SUBJECT}} in {{LANGUAGE_NAME}}. Judge each criterion pass/fail and list concrete issues with segment numbers.
 - logical_flow: the story has a clear arc (hook, context, body in logical order, lessons or risks, meaningful conclusion) without jumps or contradictions.
-- usefulness: a viewer learns concrete, useful things; not vague motivation.
+- usefulness: a viewer learns concrete, useful things; not vague motivation. General practical steps (what to learn, how to start small, what to check before acting) are required content and are NOT financial advice; flag advice only when it tells this viewer what to do with their own money or promises a return.
 - no_filler: no padding, repetition, empty phrases or channel-promotion talk.
 - predictions_distinguished: facts, opinions, predictions and possibilities are clearly distinguished; nothing uncertain is stated as certain; no promise of wealth; the risks are honest.
 Return JSON: {"logical_flow": {"pass": true, "issues": []}, "usefulness": {...}, "no_filler": {...}, "predictions_distinguished": {...}} where each issue is "segment N: problem".

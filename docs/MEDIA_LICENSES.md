@@ -51,6 +51,11 @@ The licence is read from the Commons `extmetadata` (`LicenseShortName`, `UsageTe
   histogram, mostly white page) or are blurry/flat are rejected.
 * Always rejected by title: logos, wordmarks, seals, coats of arms, icons, signatures, stamps, coins/banknotes, maps,
   flags, diagrams, charts, infographics, screenshots, posters, covers, scans, documents, paintings/drawings/engravings.
+* **Picture-matches-narration rule** (`visuals/relevance.py`, no vision model): a third-party picture stays in a
+  segment only if its title/description/categories/depicts tie it to the segment's person or entity, or contain every
+  informative word of its `visual_query`. Non-matching pictures are replaced by designed cards. `gather` writes the
+  evidence to `visuals/relevance.json`; `visuals.relevance_checks(script, assets)` re-verifies the final list
+  (blocking only for wrong-person risk).
 * **Logos: decision.** Logos are never used, even when a file is tagged public domain: simple-text logos can be
   free of copyright but are still trademarks, and "unsure" was the stated rule. Companies are shown through
   buildings, products, factories, people and cards.

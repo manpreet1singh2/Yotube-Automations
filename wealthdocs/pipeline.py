@@ -318,6 +318,7 @@ def _finish(cfg, date, auto_date, topic, pack, script, clips, report, workdir, p
     assets = visuals.gather(cfg, script, workdir / "visuals")
     missing = sorted({s.index for s in script.segments} - {a.segment for a in assets})
     report.checks.append(Check("visuals_cover_every_segment", not missing, f"missing: {missing}" if missing else ""))
+    report.extend(visuals.relevance_checks(script, assets))  # blocks publishing only on a wrong-person risk
     result = video.render(cfg, script, clips, assets, workdir / "video")
     result.thumbnail_path = str(visuals.thumbnail(cfg, script, assets, workdir / "thumbnail.jpg"))
 

@@ -82,3 +82,18 @@ def near_duplicate_text(a: str, b: str, threshold: float = 0.5) -> bool:
     if not sa or not sb:
         return False
     return len(sa & sb) / float(min(len(sa), len(sb))) >= threshold
+
+
+def is_primary_subject(title: str, person_variants: Iterable[str], company_names: Iterable[str]) -> bool:
+    """True when the headline is about the person, or about a company they founded/run as its grammatical
+    subject (named in the first three words). Headlines that merely mention them, list them among several
+    names, or are about a third party (a supplier, a smuggler, a rival) do not qualify."""
+    words = title.split()
+    person = [v for v in person_variants if v]
+    if mentions(title, person):
+        first = " ".join(words[:3])
+        if title.count(",") >= 2 and not mentions(first, person):  # "A, B, C and D to testify ..."
+            return False
+        return True
+    head = " ".join(words[:3])
+    return any(mentions(head, [c]) for c in company_names if c and len(c) >= 3)

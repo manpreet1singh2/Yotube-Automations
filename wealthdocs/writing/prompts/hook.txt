@@ -1,0 +1,6 @@
+Rewrite the opening (hook) of a {{KIND}} video about {{SUBJECT}} in {{LANGUAGE_NAME}} so it is 35-45 words in total across exactly {{N}} segments, about 15 seconds when spoken. Keep ONLY facts that are in the current text (do not add facts or change figures or dates); keep any attribution to the publisher. Open with the most striking true moment or number, then pose the question the video answers. No summary of the video, no greeting.
+{{LANGUAGE_RULES}}
+Return a JSON array of {{N}} strings, one per segment.
+
+CURRENT HOOK:
+{{HOOK}}

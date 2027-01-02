@@ -12,7 +12,7 @@ Videos alternate between **English and Hindi**. Everything runs for free on GitH
 ## How one daily run works
 
 1. **News and topic.** It reads free news feeds and picks today's subject. It skips subjects used in the last year.
-2. **Research.** It collects Wikipedia, Wikidata and news article text. Every fact in the video must come from these sources.
+2. **Research.** It collects Wikipedia, Wikidata and news article text. Every fact in the video must be supported by these sources. Wikipedia and Wikidata count as one source, so at least one news or official source outside them is also required.
 3. **Script.** Gemini writes the script; a second Gemini pass reviews it for unsupported claims. If it fails the review, the day is skipped. Nothing is made up.
 4. **Voice.** An AI voice reads the script. The length is measured and the script is shortened or extended to land inside 8-10 minutes.
 5. **Pictures.** Real photos and clips with usable licences (Wikimedia Commons, optionally Pexels and Pixabay), plus designed graphics for numbers and timelines.

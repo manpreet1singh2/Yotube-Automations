@@ -630,3 +630,58 @@ def test_pacing_uses_designed_cards_before_key_lines(cfg, tmp_path):
     kinds = [Path(a.path).name for a in assets]
     assert "card_auto" in kinds[0] and "card_icon" not in kinds[0]
     assert sum("card_line" in k for k in kinds) < len(kinds)
+
+
+# ============================== relevance_checks ========================================
+
+def _rel_setup(tmp_path, info, kind="person", entities=("Warren Buffett",), query="", provider="commons"):
+    topic = Topic("documentary", "en", "d", "Warren Buffett", "Warren Buffett", wikipedia_title="Warren Buffett",
+                  wikidata_id="Q47213")
+    seg = Segment(0, "body", "Words.", "H", "fact", visual_kind=kind, entities=list(entities), visual_query=query)
+    script = Script(topic, "en", "T", "D", segments=[seg])
+    p = tmp_path / "seg000_1_commons.jpg"
+    media.compose(FIX / "portrait.jpg", p)
+    (tmp_path / "relevance.json").write_text(json.dumps({str(p): info}))
+    a = VisualAsset(0, str(p), "image", 1920, 1080, provider=provider, source_url="https://commons.wikimedia.org/wiki/File:X.jpg")
+    return script, [a]
+
+
+def test_relevance_checks_wrong_person_is_blocking(tmp_path):
+    info = {"title": "File:Bill Gates at Davos.jpg", "description": "Bill Gates speaking", "categories": "Davos",
+            "tie": "search", "lead": False, "depicts": []}
+    script, assets = _rel_setup(tmp_path, info)
+    checks = visuals.relevance_checks(script, assets)
+    bad = [c for c in checks if not c.passed]
+    assert bad and all(c.blocking for c in bad)
+
+
+def test_relevance_checks_pass_and_nonblocking(tmp_path):
+    good = {"title": "File:Warren Buffett 2015.jpg", "description": "x", "categories": "", "tie": "search",
+            "lead": False, "depicts": []}
+    script, assets = _rel_setup(tmp_path, good)
+    assert all(c.passed for c in visuals.relevance_checks(script, assets))
+    depicted = {"title": "File:Portrait.jpg", "description": "", "categories": "", "tie": "search", "lead": False,
+                "depicts": ["Q47213"]}
+    script, assets = _rel_setup(tmp_path, depicted)
+    assert all(c.passed for c in visuals.relevance_checks(script, assets))
+    # b-roll whose metadata has no query term: reported, but not blocking
+    junk = {"title": "File:Calgary stampede.jpg", "description": "rodeo", "categories": "", "tie": "search",
+            "lead": False, "depicts": []}
+    script, assets = _rel_setup(tmp_path, junk, kind="industry", entities=(), query="solar farm")
+    bad = [c for c in visuals.relevance_checks(script, assets) if not c.passed]
+    assert bad and not any(c.blocking for c in bad)
+
+
+def test_gather_replaces_mismatched_picture_with_card(tmp_path, monkeypatch):
+    class Wrong(_FakeCommons):
+        def for_entity(self, *a, **k):
+            c = super().for_entity(*a, **k)
+            for x in c:
+                x.title, x.description = "File:Somebody Else.jpg", "Another Person"
+            return c
+    monkeypatch.setattr(gmod, "Commons", Wrong)
+    cfg = _online_cfg(monkeypatch)
+    script = _person_script(2)
+    assets = visuals.gather(cfg, script, tmp_path)
+    assert all(a.provider == "generated" for a in assets)
+    assert all(c.passed for c in visuals.relevance_checks(script, assets))

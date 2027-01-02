@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .client import GeminiLLM, LLM, LLMError, extract_json, get_llm
+from .cloudflare import CloudflareLLM, ChainLLM
 from .mock import MockLLM
 
-__all__ = ["get_llm", "LLM", "GeminiLLM", "MockLLM", "LLMError", "extract_json"]
+__all__ = ["get_llm", "LLM", "GeminiLLM", "MockLLM", "LLMError", "extract_json", "CloudflareLLM", "ChainLLM"]

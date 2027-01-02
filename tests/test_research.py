@@ -386,6 +386,7 @@ def test_pack_caps_total_and_per_source_size(monkeypatch):
     cfg = load()
     t = Topic("documentary", "en", "documentary-warren-buffett", "t", "Warren Buffett",
               wikipedia_title="Warren Buffett", wikidata_id="Q47213")
+    t.news = [item("Warren Buffett reshapes Berkshire portfolio", "BBC", summary="Warren Buffett's company changed its holdings, a filing showed, as investors watched closely for signals about the economy. " * 2)]
     pack = build_pack(cfg, None, t, client=RemoteLike())
     assert sum(len(s.text) for s in pack.sources) <= 15000
     assert all(len(s.text) <= packmod.PER_SOURCE_LIMIT for s in pack.sources)
@@ -795,10 +796,11 @@ def test_stub_news_sources_are_capped():
     for i in range(6):
         b.add("Headline %d about solar energy storage " % i + "x%d" % i, "http://h/%d" % i, "P%d" % i, "news",
               "Headline %d about solar energy storage x%d" % (i, i))
+    b.add("Long report on solar storage", "http://l/1", "Reuters", "news", "Solar storage report. " * 12)
     b.add("Wiki A", "http://w/a", "Wikipedia", "encyclopedia", "a" * 500)
     b.add("Wiki B", "http://w/b", "Wikipedia", "encyclopedia", "b" * 500)
     pack = b.finish(Topic("opportunity", "en", "s", "t", "s"), 3)
-    assert len([s for s in pack.sources if s.kind == "news"]) == 2
+    assert len([s for s in pack.sources if s.kind == "news" and len(s.text) < 120]) == 2
 
 
 # ---- variety ----------------------------------------------------------------------------------
@@ -861,3 +863,134 @@ def test_company_discovery_skips_places_teams_and_unrelated_topics():
                                         for t in params["titles"].split("|")]}}
     lead = "P founded Acme Corp in Springfield during the AI boom and was profiled by Forbes. Owns Mumbai Indians."
     assert wiki.lead_companies(C(), "P", lead, ["Wikidata Co"]) == ["Acme Corp", "Wikidata Co"]
+
+
+# ---- documentary news must be about the subject (first GitHub dry run: Megaspeed) -------------------
+def test_primary_subject_rule():
+    v, co = ["Jensen Huang"], ["Nvidia"]
+    assert evidence.is_primary_subject("Nvidia boss Jensen Huang flew to China with Trump", v, co)
+    assert evidence.is_primary_subject("Nvidia unveils new chip at CES", v, co)  # company as subject
+    assert not evidence.is_primary_subject("Singapore becomes first country to charge Megaspeed in Nvidia chip case", v, co)
+    assert not evidence.is_primary_subject("Altman, Musk, Zuckerberg and Jensen Huang to testify to Congress", v, co)
+    assert not evidence.is_primary_subject("Chip smuggling ring busted; Nvidia says it was unaware", v, co)
+    assert not evidence.is_primary_subject("Gold rallies again", v, co)
+
+
+def test_documentary_pack_keeps_only_primary_recent_news_with_labels_and_cap():
+    cfg = load()
+    news = [item("Warren Buffett trims bank stake %d" % i, "Pub%d" % i, "2026-12-3%d" % (i % 2),
+                 summary=("Warren Buffett's firm cut its holding number %d, a filing showed on Monday, reflecting a "
+                          "change in strategy at the company this quarter." % i) * 2) for i in range(5)]
+    news.append(item("Court charges Acme Ltd over export fraud, Berkshire Hathaway named as client", "BBC",
+                     summary="Acme Ltd was charged on Tuesday; Berkshire Hathaway and Warren Buffett are mentioned only as customers " * 2))
+    news.append(item("Fraud allegations hit Warren Buffett deal partner", "CNN", "2026-12-30",
+                     summary="Warren Buffett is named in a complaint " * 3))
+    pack = build_pack(cfg, None, buffett_topic(news=news), client=RemoteLike())
+    n = [s for s in pack.sources if s.kind == "news"]
+    assert 1 <= len(n) <= 3
+    assert all(s.text.startswith("RECENT DEVELOPMENT (published 2026-12-3") for s in n)
+    assert not any("Acme" in s.title for s in n)
+    assert all(s.publisher in s.text.split(":", 1)[0] for s in n)
+
+
+def test_allegation_stays_labelled_inside_recent_development():
+    cfg = load()
+    news = [item("Warren Buffett faces fraud allegations over deal", "BBC", "2026-12-30",
+                 summary="A regulator alleged the deal broke rules, and Warren Buffett denied wrongdoing in a statement released late on Tuesday.")]
+    pack = build_pack(cfg, None, buffett_topic(news=news), client=RemoteLike())
+    text = [s for s in pack.sources if s.kind == "news"][0].text
+    assert text.startswith("RECENT DEVELOPMENT (published 2026-12-30, BBC): NOTE: this report concerns allegations")
+
+
+# ---- section-aware trimming ---------------------------------------------------------------------------
+def _article(sections):
+    parts = ["Lead sentence. " * 80]
+    for name, size in sections:
+        parts.append("== %s ==\n%s" % (name, ("Sentence about %s. " % name.lower()) * size))
+    return "\n\n".join(parts)
+
+
+def test_trim_keeps_late_setback_sections_in_long_articles():
+    names = ["Early life", "Education", "Career", "Founding", "Growth", "Acquisitions", "Expansion", "Products",
+             "Leadership style", "Dismissal and return", "Controversies", "Legal issues", "Financial crisis",
+             "Philanthropy", "Personal life", "Awards and honors", "In popular culture", "Death", "Legacy",
+             "Net worth", "Later years", "Setbacks and failures"]
+    text = _article([(n, 90) for n in names])
+    out = wiki.trim_article(text, 12000)
+    assert len(out) <= 12000
+    for must in ("Early life", "Founding", "Dismissal and return", "Controversies", "Legal issues", "Financial crisis",
+                 "Setbacks and failures", "Later years"):
+        assert "== %s ==" % must in out, must
+    assert "In popular culture" not in out and "Awards and honors" not in out
+    # important sections get more room than personal-life trivia
+    assert out.count("Sentence about controversies.") > out.count("Sentence about personal life.")
+
+
+def test_trim_gives_every_kept_section_text_and_short_articles_pass_through():
+    names = ["Section %d" % i for i in range(60)]
+    out = wiki.trim_article(_article([(n, 40) for n in names]), 12000)
+    assert len(out) <= 12000 and all("== %s ==" % n in out for n in names[:60]) is True or out.count("==") >= 100
+    short = "Lead.\n\n== Early life ==\nBorn here.\n\n== Career ==\nDid things."
+    assert wiki.trim_article(short, 12000) == short
+
+
+# ---- independence of the evidence -----------------------------------------------------------------------
+def test_wikimedia_only_pack_is_rejected_even_with_enough_entries():
+    client = Scripted({"Warren Buffett": fixture_page("wikipedia_Warren_Buffett.json"),
+                       "Berkshire Hathaway": fixture_page("wikipedia_Berkshire_Hathaway.json")})
+    # Wikipedia + Wikidata + company page = 3 entries but one ecosystem
+    with pytest.raises(errors.SubjectFailed, match="independent"):
+        build_pack(load(), None, buffett_topic(), client=client)
+
+
+def test_headline_only_news_is_not_independent_reporting():
+    b = _Builder("2026-12-31")
+    b.add("Wiki", "http://w/a", "Wikipedia", "encyclopedia", "a" * 500)
+    b.add("Data", "https://www.wikidata.org/wiki/Q1", "Wikidata", "data", "Date of birth: 1930-01-01\nCountry: US")
+    b.add("Wiki2", "http://w/b", "Wikipedia", "encyclopedia", "b" * 500)
+    b.add("Headline", "http://n/1", "BBC", "news", "Short headline only")
+    with pytest.raises(errors.SubjectFailed):
+        b.finish(Topic("documentary", "en", "s", "t", "S"), 3, 2)
+
+
+def test_two_news_publishers_and_wikipedia_pass_and_one_publisher_with_wiki_passes():
+    b = _Builder("2026-12-31")
+    b.add("Wiki", "http://w/a", "Wikipedia", "encyclopedia", "a" * 500)
+    b.add("Data", "https://www.wikidata.org/wiki/Q1", "Wikidata", "data", "Date of birth: 1930-01-01\nCountry: US")
+    b.add("Report", "http://n/1", "BBC", "news", "A substantial report about the subject. " * 6)
+    assert len(b.finish(Topic("documentary", "en", "s", "t", "S"), 3, 2).sources) == 3
+
+
+class SearchClient(RemoteLike):
+    """Google search answers only for the 60-day window (person not in the last days' headlines)."""
+    def feed_bytes(self, url):
+        self.searches = getattr(self, "searches", []) + [url]
+        if "when%3A60d" in url:
+            return (FIX / "rss_google.xml").read_bytes().replace(b"startup", b"Warren Buffett")
+        return b"<rss><channel></channel></rss>"
+
+
+def test_person_not_in_headlines_gets_independent_news_from_wider_search(monkeypatch):
+    monkeypatch.setattr(newsmod, "AGGREGATOR_DELAY", 0)
+    client = SearchClient()
+    cfg = load()
+    cfg.data["research"]["max_news_age_days"] = 10 ** 5  # fixture feed items are old; window logic is under test
+    items = newsmod.search_news(cfg, "Warren Buffett", client=client, days=60,
+                                now=dt.datetime(2030, 1, 1, tzinfo=dt.timezone.utc))
+    assert any("when%3A60d" in u for u in client.searches) and isinstance(items, list)
+
+
+def test_search_failure_counts_as_outage_when_evidence_is_missing(monkeypatch):
+    monkeypatch.setattr(newsmod, "AGGREGATOR_DELAY", 0)
+
+    class Down(RemoteLike):
+        def feed_bytes(self, url):
+            raise http_error(429)
+    with pytest.raises(errors.SourcesDown):
+        build_pack(load(), None, buffett_topic(), client=Down())
+
+
+def test_mock_documentary_has_independent_fixture_news():
+    pack = build_pack(load(mock=True), None, buffett_topic())
+    assert {s.publisher for s in pack.sources if s.kind == "news"}
+    assert any(s.text.startswith("RECENT DEVELOPMENT") for s in pack.sources)

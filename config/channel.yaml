@@ -15,11 +15,55 @@ duration:                          # seconds, of the finished video
   outro_seconds: 4.0               # sources card after narration
   max_fit_rounds: 3                # rewrite rounds allowed to land inside min..max
 
+llm:
+  # Gemini first. Cloudflare Workers AI (Free plan, 10,000 neurons/day, hard stop, nothing billed) only when Gemini's
+  # free quota is gone; skipped silently if CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID are not set.
+  providers: ["gemini", "cloudflare"]
+  # One ordered chain per role, best first, across both providers (ranking evidence: docs/GEMINI.md). A model that fails
+  # (quota, overload, bad JSON, not on the plan) hands over to the next entry; lite models are the last resort.
+  text_chain:
+    - "gemini:gemini-4-hydrogen"
+    - "gemini:gemini-3.8-flash"
+    - "gemini:gemini-3.6-flash"
+    - "cloudflare:@cf/openai/gpt-oss-120b"
+    - "gemini:gemini-4-helium"
+    - "gemini:gemini-helium"
+    - "cloudflare:@cf/mistralai/mistral-small-3.1-24b-instruct"
+    - "gemini:gemini-3-flash-preview"
+    - "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+    - "gemini:gemini-3.5-flash-lite"
+    - "gemini:gemini-3.1-flash-lite"
+  # Reviewers must catch a planted wrong year in the ranking test; if none in this list is usable the run stops api-wide.
+  review_chain:
+    - "gemini:gemini-3.6-flash"
+    - "gemini:gemini-3.8-flash"
+    - "gemini:gemini-4-hydrogen"
+    - "cloudflare:@cf/openai/gpt-oss-120b"
+    - "gemini:gemini-4-helium"
+    - "gemini:gemini-helium"
+    - "cloudflare:@cf/mistralai/mistral-small-3.1-24b-instruct"
+    - "gemini:gemini-3-flash-preview"
+    - "gemini:gemini-3.5-flash-lite"
+    - "gemini:gemini-3.1-flash-lite"
+  # Cheap bulk steps (fact extraction, metadata, hook rewrite).
+  fast_chain:
+    - "gemini:gemini-3.5-flash-lite"
+    - "gemini:gemini-3.1-flash-lite"
+    - "gemini:gemini-helium"
+    - "gemini:gemini-4-helium"
+    - "cloudflare:@cf/openai/gpt-oss-120b"
+
+cloudflare:
+  free_neurons_per_day: 10000      # Workers Free plan allocation, resets 00:00 UTC
+  budget_fraction: 0.8             # stop using Cloudflare for the day at 80% of it
+  text_models: ["@cf/openai/gpt-oss-120b", "@cf/google/gemma-4-26b-a4b-it", "@cf/mistralai/mistral-small-3.1-24b-instruct", "@cf/openai/gpt-oss-20b"]
+  review_models: ["@cf/openai/gpt-oss-120b", "@cf/openai/gpt-oss-20b"]
+
 gemini:
   # First model in each list that the key can actually call is used (checked with models.list).
-  text_models: ["gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-flash-latest"]
-  review_models: ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-latest"]
-  fast_models: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-flash-latest"]  # cheap bulk steps (fact extraction)
+  text_models: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-helium", "gemini-helium", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+  review_models: ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-helium", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+  fast_models: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-helium", "gemini-4-helium"]  # cheap bulk steps (fact extraction)
   tts_models: ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts"]
   use_search_grounding: true       # only used if the key's free tier allows it; otherwise skipped
   requests_per_minute: 8
@@ -27,7 +71,9 @@ gemini:
 
 research:
   max_news_age_days: 10
-  min_sources: 3                   # a topic with fewer independent sources is rejected
+  min_sources: 3                   # a pack with fewer source entries (S1..Sn) is rejected; entries are not all independent
+  min_publisher_groups: 2          # ...and it must also have this many distinct publishers, at least one outside Wikimedia
+                                   # (Wikipedia + Wikidata count as ONE group), otherwise the subject is rejected
   max_topic_attempts: 3            # subjects tried in one run if one fails before rendering (too few sources, failed review)
   avoid_repeat_days: 365           # do not repeat a subject within this many days
   feeds_file: "config/feeds.yaml"

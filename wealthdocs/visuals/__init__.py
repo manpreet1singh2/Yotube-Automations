@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from .collect import gather
 from .text import text_shaping_ok
+from .relevance import relevance_checks
 from .thumb import thumbnail
 
-__all__ = ["gather", "thumbnail", "text_shaping_ok"]
+__all__ = ["gather", "thumbnail", "text_shaping_ok", "relevance_checks"]

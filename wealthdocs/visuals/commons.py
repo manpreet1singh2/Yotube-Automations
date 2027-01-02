@@ -95,7 +95,8 @@ BAD_TITLE_RE = re.compile(
     r"maps?|flags?|diagrams?|charts?|graphs?|plots?|infographics?|screenshots?|posters?|flyers?|brochures?|banners?|"
     r"advertisements?|book covers?|covers?|gravestones?|graves?|cartoons?|caricatures?|sketch(es)?|comics?|"
     r"scans?|scanned|newspapers?|documents?|certificates?|letters?|manuscripts?|pages?|tables?|slides?|"
-    r"drawings?|paintings?|illustrations?|engravings?|lithographs?|stock certificates?|svg|pdf)\b", re.I)
+    r"drawings?|paintings?|illustrations?|engravings?|lithographs?|stock certificates?|svg|pdf|"
+    r"badges?|plaques?|signs?|signage|labels?|stickers?|nameplates?|tickets?|receipts?)\b", re.I)
 # Titles that name these are fine for historical-event pictures (an engraving of a stock crash is legitimate).
 BAD_TITLE_WORDS = ()
 
@@ -225,6 +226,10 @@ class BudgetExceeded(RuntimeError):
     """The overall time budget for visuals is spent; callers fall back to generated cards."""
 
 
+class SearchBusy(RuntimeError):
+    """Commons' search backend (CirrusSearch) is overloaded. Not a network failure: other API paths still work."""
+
+
 class Client:
     """Small polite client: one request at a time, spacing, backoff on 429/5xx."""
 
@@ -284,11 +289,14 @@ class Client:
             if not err:
                 return data if isinstance(data, dict) else {}
             code = str(err.get("code", "error")) if isinstance(err, dict) else "error"
-            if code in ("maxlag", "ratelimited", "readonly") and attempt < 3:
+            busy_search = code == "cirrussearch-too-busy-error" and attempt < 1
+            if (code in ("maxlag", "ratelimited", "readonly") and attempt < 3) or busy_search:
                 if self.deadline is not None and time.time() > self.deadline:
                     raise BudgetExceeded("time budget exhausted")
                 time.sleep(min(5.0 * (attempt + 1), 15.0))
                 continue
+            if code.startswith("cirrussearch"):
+                raise SearchBusy(code)
             raise RuntimeError(f"API error {code}")
         raise RuntimeError("API error")
 
@@ -333,7 +341,7 @@ def other_people_named(text: str, subject: str, known: Iterable[str] = ()) -> Li
 
 
 def is_group_title(title: str) -> bool:
-    return bool(re.search(r"\b(and|with|meets?|meeting|&|vs|together|family|group|panel|team|at the)\b",
+    return bool(re.search(r"\b(and|with|meets?|meeting|&|vs|together|family|group|panel|team)\b",
                           title[5:].lower() if title.startswith("File:") else title.lower()))
 
 
@@ -370,9 +378,7 @@ def query_relevance(query: str, cand: Candidate) -> float:
     hay = " " + norm(cand.title[5:] + " " + cand.description + " " + cand.categories) + " "
     stem = lambda w: w[:-1] if w.endswith("s") and len(w) > 4 else w  # noqa: E731
     hits = sum(1 for w in q if (" " + w + " ") in hay or (" " + stem(w)) in hay)
-    in_title = " " + norm(cand.title[5:]) + " "
-    bonus = 0.15 if any(stem(w) in in_title for w in q) else 0.0
-    return min(1.0, hits / float(len(q)) + (bonus if hits else 0.0))
+    return hits / float(len(q))
 
 
 def photo_score(cand: Candidate, historic_ok: bool) -> float:
@@ -405,6 +411,7 @@ class Commons:
         self.rejected: List[Tuple[str, str]] = []
         self._cache: Dict[str, List[Candidate]] = {}
         self.qids: Dict[str, str] = {}
+        self.search_busy = 0  # consecutive 'search too busy' answers; after 3 searches are skipped
         self.errors = 0  # lookups that failed outright (network down, API errors)
 
     # -- fetching ----------------------------------------------------------
@@ -431,10 +438,19 @@ class Commons:
         return pages if isinstance(pages, list) else list(pages.values())
 
     def search(self, query: str, limit: int = 12, tie: str = "search") -> List[Candidate]:
+        if self.search_busy >= 3:
+            return []
         params = {"action": "query", "generator": "search", "gsrnamespace": "6",
                   "gsrsearch": f"{query} filetype:bitmap", "gsrlimit": str(limit)}
         params.update(IMAGEINFO)
-        return self._from_pages(self._pages(params), tie)
+        try:
+            found = self._from_pages(self._pages(params), tie)
+        except SearchBusy:
+            self.search_busy += 1
+            log.info("Commons search busy (%d)", self.search_busy)
+            return []
+        self.search_busy = 0
+        return found
 
     def files(self, titles: List[str], tie: str = "article") -> List[Candidate]:
         out: List[Candidate] = []
@@ -446,8 +462,14 @@ class Commons:
 
     def find_category(self, name: str, exact: bool) -> str:
         """Commons category for a name: exact title match for people, prefix match ("Omaha, Nebraska") otherwise."""
-        data = self.client.api(COMMONS_API, {"action": "query", "list": "search", "srnamespace": "14",
-                                              "srsearch": name, "srlimit": "6"})
+        if self.search_busy >= 3:
+            return ""
+        try:
+            data = self.client.api(COMMONS_API, {"action": "query", "list": "search", "srnamespace": "14",
+                                                  "srsearch": name, "srlimit": "6"})
+        except SearchBusy:
+            self.search_busy += 1
+            return ""
         want = norm(name)
         for hit in (data.get("query") or {}).get("search") or []:
             title = hit.get("title", "")
@@ -533,7 +555,11 @@ class Commons:
             if lead and lead not in files:
                 files.insert(0, lead)
             if files:
-                add(self.files(files[:40]), lead)
+                order = {f.replace("_", " "): i for i, f in enumerate(files[:40])}
+                got = self.files(files[:40])
+                for c in got:  # position in the article: pictures near the top are the editors' picks
+                    c.extra["idx"] = order.get(c.title.replace("_", " "), 40)
+                add(got, lead)
         except Exception as exc:
             self.errors += 1
             log.warning("Wikipedia lookup failed for %s: %s", name, exc)
@@ -549,7 +575,7 @@ class Commons:
                             subs += [c for c in self.subcategories(cat) if c not in subs]
                         for sub in subs[:3]:
                             for c in self.category_files(sub, 25):
-                                c.tie = "article"  # tied by being filed under the subject's category tree
+                                c.tie = "subcat"  # filed under the subject's category tree: related, less iconic
                                 add([c])
             query = f'"{name}"' + (f" {extra_query}" if extra_query else "")
             add(self.search(query))
@@ -567,11 +593,23 @@ class Commons:
                     self.rejected.append((c.title, why))
                     continue
             else:
-                level = 3 if c.lead else (3 if c.tie in ("category", "article") and name_matches(name, c) >= 1
-                                          else name_matches(name, c) + 0)
-                if level < 2 and not c.lead:
+                m = name_matches(name, c)
+                if c.lead or c.tie == "category":
+                    level = 3  # article lead image / member of the subject's own Commons category
+                elif c.tie == "search":
+                    level = 3 if m == 3 else 0  # a search hit must carry the name in its file title
+                elif c.tie == "article":
+                    # companies/events: only files that name them in the title; places may match by description
+                    level = 3 if m == 3 else (2 if (m == 2 and kind == "place") else 0)
+                else:  # sub-category
+                    level = 2 if m >= 2 else 0
+                if level < 2:
                     continue
             c.score = level * 10.0 + (8 if c.lead else 0) + photo_score(c, historic_ok=kind in ("person", "event"))
+            if "idx" in c.extra:
+                c.score += max(0.0, 5.0 - 0.25 * c.extra["idx"])
+            if c.tie == "subcat":
+                c.score -= 3
             if kind == "person" and is_group_title(c.title):
                 c.score -= 8
             good.append(c)
@@ -579,7 +617,7 @@ class Commons:
         self._cache[ck] = good
         return good
 
-    def for_query(self, query: str, min_relevance: float = 0.67, limit: int = 15) -> List[Candidate]:
+    def for_query(self, query: str, min_relevance: float = 0.99, limit: int = 15) -> List[Candidate]:
         """Generic b-roll for an industry/concept phrase. Strict: the words of the query must appear in
         the file's title/description/categories, and the picture must be a modern-looking landscape photo."""
         ck = "q|" + query
@@ -589,7 +627,10 @@ class Commons:
         try:
             for c in self.search(query, limit=limit):
                 rel = query_relevance(query, c)
-                if rel < min_relevance:
+                in_title = " " + norm(c.title[5:]) + " "
+                title_hit = any((" " + w + " ") in in_title or (" " + w.rstrip("s") + " ") in in_title
+                                for w in tokens(query))
+                if rel < min_relevance or not title_hit:
                     self.rejected.append((c.title, f"query relevance {rel:.2f}"))
                     continue
                 if c.width / max(1, c.height) < 1.2:

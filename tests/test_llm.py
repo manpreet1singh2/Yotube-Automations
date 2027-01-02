@@ -290,3 +290,11 @@ def test_api_wide_by_failure_type(monkeypatch):
     with pytest.raises(LLMError) as e:
         llm.text("q")
     assert e.value.api_wide is True
+
+
+def test_grounding_429_without_hint_is_refused_at_once(monkeypatch):
+    refused = Resp(429, {"error": {"message": "You exceeded your current quota", "status": "RESOURCE_EXHAUSTED"}})
+    llm, fake, sleeps = make(monkeypatch, {"/models": [models("m-a")], "m-a:generateContent": [refused, ok("plain")]})
+    assert llm.text("q", grounded=True) == "plain"
+    assert llm.can_ground is False and all(x < 1 for x in sleeps)
+    assert len([c for c in fake.calls if c["method"] == "POST"]) == 2

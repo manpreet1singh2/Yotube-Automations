@@ -1,0 +1,16 @@
+[
+ {
+  "title": "Warren Buffett's Berkshire Hathaway reports quarterly operating results",
+  "url": "https://example.org/fixtures/buffett-berkshire-results",
+  "publisher": "Offline Fixture Wire",
+  "published": "2026-12-29T14:00:00+00:00",
+  "summary": "Berkshire Hathaway, led by Warren Buffett, reported quarterly operating results and a large cash pile (offline test fixture, not a real report)."
+ },
+ {
+  "title": "Warren Buffett letter to shareholders draws investor attention",
+  "url": "https://example.org/fixtures/buffett-letter",
+  "publisher": "Offline Fixture Journal",
+  "published": "2026-12-28T09:30:00+00:00",
+  "summary": "Investors discussed Warren Buffett's annual letter on patience and long-term ownership (offline test fixture, not a real report)."
+ }
+]

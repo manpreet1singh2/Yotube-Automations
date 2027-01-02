@@ -113,10 +113,13 @@ def test_bad_hindi_in_english_and_roman_in_hindi():
 
 def test_bad_digits_in_hindi_and_symbols():
     s, p = good("documentary", "hi")
-    s.segments[7].narration += " कमाई 5 करोड़ थी"
+    s.segments[7].narration += " कमाई 1,25,000 करोड़ थी"
     failing(s, p, "numbers_readable_by_voice")
+    s, p = good("documentary", "hi")
+    s.segments[7].narration += " कमाई 5 करोड़ थी"  # plain digits are fine: the audio module speaks them
+    assert checks.tts_friendly(s).passed
     s, p = good()
-    s.segments[7].narration += " Growth was 15% last year."
+    s.segments[7].narration += " Profit & loss were equal."
     failing(s, p, "numbers_readable_by_voice")
 
 
@@ -231,11 +234,15 @@ class ScriptedLLM:
         if prompt.startswith("Write the YouTube metadata"):
             return {"title": "A Good Title", "description": "Desc.", "tags": ["a", "b"], "thumbnail_text": "Big Story"}
         if prompt.startswith("You are a strict fact-checker"):
-            if self.bad_segment is not None and not self.revised and "[%d]" % self.bad_segment in prompt:
+            if self.bad_segment is not None and "Revenue tripled in one week." in prompt:
                 return {"unsupported": [{"segment": self.bad_segment, "sentence": "Revenue tripled in one week.", "reason": "source says otherwise"}]}
             return {"unsupported": []}
         if prompt.startswith("You are a strict editor"):
             return {k: {"pass": True, "issues": []} for k in ("logical_flow", "usefulness", "no_filler", "predictions_distinguished")}
+        if prompt.startswith("Rewrite the opening"):
+            import re as _re
+            n = int(_re.search(r"exactly (\d+) segments", prompt).group(1))
+            return ["Short opening line %d about the subject, as of 2025." % i for i in range(n)]
         if "is too short by about" in prompt:
             return []
         if prompt.startswith("Fix a video script"):
@@ -268,10 +275,9 @@ def test_live_review_flags_unsupported_claim_then_revise_fixes_only_it():
     assert not claim.passed and "Revenue tripled in one week." in claim.detail and "segment 6" in claim.detail
     assert not report.passed
     fixed = revise(LIVE_CFG, llm, script, pack, report)
-    assert fixed.segments[6].narration.startswith("Revenue grew steadily")
-    for i, (a, b) in enumerate(zip(script.segments, fixed.segments)):
-        if i != 6:
-            assert a.narration == b.narration
+    assert all("Revenue tripled" not in g.narration for g in fixed.segments)
+    assert [g.narration for g in fixed.segments] == [g.narration for i, g in enumerate(script.segments) if i != 6]
+    assert [g.index for g in fixed.segments] == list(range(len(fixed.segments)))
     assert names(review(LIVE_CFG, llm, fixed, pack))["unsupported_claims"].passed
 
 
@@ -293,3 +299,91 @@ def test_prompts_exist_and_have_no_unfilled_placeholders():
     write_script(LIVE_CFG, llm, pack)
     review(LIVE_CFG, llm, build_fixture(CFG, pack), pack)
     assert llm.prompts and all("{{" not in p for p in llm.prompts)
+
+
+def test_missing_sections_are_added_to_outline_and_disclaimer_is_a_segment():
+    from wealthdocs.writing.engine import _ensure_sections, _ensure_disclaimer
+    beats = [{"section": "body", "purpose": "x", "fact_ids": [], "claim_kind": "fact", "segments": 3}]
+    _ensure_sections(beats, "opportunity")
+    assert [b["section"] for b in beats] == ["hook", "intro", "body", "lessons", "risks", "conclusion"]
+    s, p = good("opportunity")
+    for g in s.segments:
+        g.narration = g.narration.replace("not personal financial advice", "a general overview")
+    assert not checks.disclaimer(s).passed
+    _ensure_disclaimer(s)
+    assert checks.disclaimer(s).passed and [g.index for g in s.segments] == list(range(len(s.segments)))
+    added = [g for g in s.segments if g.source_ids == [] and g.claim_kind == "lesson" and "financial advice" in g.narration]
+    assert added
+
+
+def test_long_hook_is_rewritten_and_revise_restores_disclaimer():
+    from wealthdocs.writing.engine import _shorten_hook
+    s, p = good("opportunity")
+    for g in [g for g in s.segments if g.section == "hook"]:
+        g.narration += " " + " ".join(["more"] * 30)
+    assert not checks.sections(s).passed
+    assert _shorten_hook(CFG, ScriptedLLM(p), s)
+    assert checks.sections(s).passed
+
+
+def test_hindi_with_latin_word_or_foreign_script_fails():
+    s, p = good("documentary", "hi")
+    s.segments[5].narration += " यह oversight है"
+    d = failing(s, p, "language_script").detail
+    assert "segment 5" in d and "oversight" in d
+    s, p = good("documentary", "hi")
+    s.segments[6].narration += " इंकฟอร์ต"
+    assert "segment 6" in failing(s, p, "language_script").detail
+
+
+def test_numbers_must_come_from_the_cited_source():
+    s, p = good()
+    s.segments[3].claim_kind, s.segments[3].source_ids = "fact", ["S1"]
+    s.segments[3].narration = "As of 2025, according to Pub, revenue reached 5 million dollars after the start in 1990."
+    assert checks.numbers_match_sources(s, p).passed  # 2025 is the source date, 5 and 1990 are in its text
+    s.segments[3].narration = "As of 2025, according to Pub, revenue reached 5 million dollars after the start in 1980 and 7.5 percent growth."
+    c = checks.numbers_match_sources(s, p)
+    assert not c.passed and "segment 3" in c.detail and "1980" in c.detail and "7.5" in c.detail
+    failing(s, p, "numbers_match_sources")
+
+
+def test_revise_deletes_what_fails_deterministic_checks_and_refills():
+    from wealthdocs.writing.engine import revise
+    s, p = good("documentary")
+    s.segments[8].narration += " This is a guaranteed return for everyone."
+    s.segments[9].claim_kind, s.segments[9].source_ids = "prediction", ["S1"]
+    s.segments[9].narration = "Revenue grows every year. Sales go up for sure. Nothing stops the growth. Profits follow."
+    s.segments[10].narration = s.segments[11].narration  # repetition
+    report = review(CFG, MockLLM(CFG), s, p)
+    assert not report.passed
+    out = revise(CFG, MockLLM(CFG), s, p, report)
+    assert review(CFG, MockLLM(CFG), out, p).passed
+    assert all("guaranteed return" not in g.narration for g in out.segments)
+    assert len(out.segments) < len(s.segments)
+
+
+def test_lessons_and_unsourced_segments_cannot_carry_numbers():
+    s, p = good()
+    i = next(i for i, g in enumerate(s.segments) if g.claim_kind == "lesson")
+    s.segments[i].source_ids = []
+    s.segments[i].narration = "A useful habit is to save 15 percent of every payment for 12 months in a row."
+    c = checks.numbers_match_sources(s, p)
+    assert not c.passed and ("segment %d" % i) in c.detail and "no source cited" in c.detail
+    s.segments[i].narration = "A useful habit is to save a fixed share of every payment each month."
+    assert checks.numbers_match_sources(s, p).passed
+    s.segments[i].narration = "Names like CNBC-TV18 and the 17th item are not figures."
+    assert checks.numbers_match_sources(s, p).passed
+
+
+def test_single_source_figure_must_be_attributed():
+    s, p = good()
+    g = s.segments[5]
+    g.claim_kind, g.source_ids = "fact", ["S1"]
+    g.narration = "Revenue reached 5 million dollars in 2005 and kept rising every single year after that."
+    c = checks.figures_attributed(s, p)
+    assert not c.passed and "segment 5" in c.detail
+    g.narration = "Revenue reached 5 million dollars in 2005, according to Pub, and kept rising every year after that."
+    assert checks.figures_attributed(s, p).passed
+    g.source_ids = ["S1", "S2"]
+    g.narration = "Revenue reached 5 million dollars in 2005 and kept rising every single year after that."
+    assert checks.figures_attributed(s, p).passed  # two sources agree: no single-source attribution needed

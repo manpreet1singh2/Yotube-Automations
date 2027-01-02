@@ -212,3 +212,24 @@ I cannot judge by ear that it sounds acceptable, so the default (and only) setti
 
 **Pace:** Piper `piper_length_scale` is 1.25 (en) and 1.24 (hi); measured on the fixture scripts, clip length including
 pauses, 153.2 wpm English and 143.0 wpm Hindi (was 176 / 162 at 1.0). `voice.words_per_minute` is 153 / 143.
+
+## Numbers in speech (2026-12-31)
+
+The script writer now writes years, amounts and percentages as digits; `audio/text.py` is the only place that turns
+them into spoken words, and `tests/test_numbers.py` (about 290 cases) pins the behaviour. Captions and the SRT keep
+the written text; only the string sent to the voice is normalised.
+
+- Years: four-digit 1100-2199 read as years ("twenty twenty-three", "two thousand eight", "nineteen oh-five";
+  Hindi "दो हज़ार तेईस", "उन्नीस सौ तिरानवे", "इक्कीस सौ"), unless a count noun follows ("2000 people" is a quantity).
+- Ranges "2023-24", "1990-95", "1998-2004", "3-5", "$5-10 million" become "to" / "से"; decades "1990s" / "1990 के दशक";
+  dates ("April 5, 1993", "5 अप्रैल 1993"); times (9:30 am); ordinals (English 1st, Hindi 21वीं -> इक्कीसवीं, 6वीं -> छठी).
+- Money: `$`, `US$`, `A$`, `₹`, `Rs`, `Rs.`, `INR`, `€`, `£`, `¥`, scales (million, billion, lakh, crore, k, M, bn, अरब, करोड़,
+  लाख ...); "44 अरब डॉलर", "₹1.5 लाख करोड़"; Western and Indian comma grouping (1,000,000 and 1,00,000); decimals;
+  percentages; negatives ("minus", "माइनस"); multipliers (2x, 1.5x).
+- Traps: 5G, COVID-19, S&P 500, 24x7, Q3, FY24, Web 3.0, iPhone 15, 401(k), 3D, 10-K. Hindi spells acronyms and
+  common brand names in Devanagari because the Hindi voice was trained without Latin text.
+- Hindi 0-99 are my own table (num2words has no Hindi); verified word by word against an independently typed list in the
+  tests. Two corrections were made: 44 is चौवालीस (was चौंतालीस) and 79 is उन्यासी (was उनासी). English uses num2words.
+
+**Cache:** `NORMALIZER_VERSION` in `audio/text.py` is part of every TTS cache key. Bump it whenever the spoken form of
+any text can change; old `.cache/tts` entries (also on GitHub) are then ignored instead of replayed.

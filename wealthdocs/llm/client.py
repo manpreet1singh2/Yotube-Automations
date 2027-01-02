@@ -243,7 +243,7 @@ class GeminiLLM(LLM):
         self._last = now
 
     def _http(self, method: str, url: str, body: Optional[dict], params: Optional[dict] = None,
-              quick_5xx: int = 99) -> dict:
+              quick_5xx: int = 99, grounded: bool = False) -> dict:
         headers = {"x-goog-api-key": self._key, "User-Agent": USER_AGENT, "Content-Type": "application/json"}
         delay = 2.0
         last = "unknown error"
@@ -275,6 +275,8 @@ class GeminiLLM(LLM):
                 hint = _retry_delay(resp, payload)
                 daily = status == 429 and ("PerDay" in json.dumps(err) or (hint is not None and hint > 90))
                 limit = self.max_retries if status == 429 else min(self.max_retries, quick_5xx)
+                if grounded and status == 429 and hint is None:
+                    limit = 0  # search grounding without quota answers 429 at once; do not wait it out
                 if daily:
                     exc = _Quota(last)
                     exc.daily = True
@@ -299,6 +301,14 @@ class GeminiLLM(LLM):
             raise LLMError("Gemini request failed: " + last, api_wide=status == 401)
         raise LLMError("Gemini request failed: " + last, api_wide=True)
 
+    def summary(self) -> Dict[str, Any]:
+        """Totals for the log: HTTP requests sent (retries included), successful calls and per-model counts."""
+        by_model = {}  # type: Dict[str, int]
+        for c in self.calls:
+            by_model[c["model"]] = by_model.get(c["model"], 0) + 1
+        return {"requests": self.requests_made, "answers": len(self.calls), "by_model": by_model,
+                "seconds": round(sum(c["seconds"] for c in self.calls), 1)}
+
     # -- debugging
     def save_debug(self, label: str, prompt: str, raw: Any, note: str = "") -> Optional[Path]:
         """Keep a prompt and the raw reply for a failed step. The key is scrubbed."""
@@ -315,13 +325,21 @@ class GeminiLLM(LLM):
             return None
 
     # -- generate
+    def usable(self, model: str) -> bool:
+        """False when models.list says this key cannot call it, or it is known dead or out of daily quota right now."""
+        avail = self.discover()
+        if avail and model not in avail:
+            return False
+        return model not in self._dead and self._cool.get(model, 0) <= self._clock()
+
     def _generate(self, prompt: str, system: Optional[str], role: str, temperature: float,
-                  grounded: bool, json_mode: bool, schema: Optional[dict], max_tokens: int = 8192) -> str:
+                  grounded: bool, json_mode: bool, schema: Optional[dict], max_tokens: int = 8192,
+                  only_model: Optional[str] = None) -> str:
         use_ground = bool(grounded) and bool(self.cfg.get("gemini.use_search_grounding", True)) and self._ground is not False
         errors = []  # type: List[str]
         specific_only = True
-        chain = self.models_for(role)
-        for rnd in range(2):
+        chain = [only_model] if only_model else self.models_for(role)
+        for rnd in range(2 if not only_model else 1):
             now = self._clock()
             order = [m for m in chain if m not in self._dead and self._cool.get(m, 0) <= now]
             if not order:  # everything is cooling down: try them anyway rather than give up
@@ -390,7 +408,7 @@ class GeminiLLM(LLM):
             started = self._clock()
             try:
                 try:
-                    data = self._http("POST", url, body, quick_5xx=quick)
+                    data = self._http("POST", url, body, quick_5xx=quick, grounded=bool(ground))
                 except LLMError as exc:
                     status = getattr(exc, "status", None)
                     msg = getattr(exc, "api_message", "").lower()
@@ -457,13 +475,14 @@ class GeminiLLM(LLM):
 
     # -- public API
     def text(self, prompt: str, *, system: Optional[str] = None, role: str = "text",
-             grounded: bool = False, temperature: float = 0.4, max_output_tokens: int = 8192) -> str:
-        return self._generate(prompt, system, role, temperature, grounded, False, None, max_output_tokens).strip()
+             grounded: bool = False, temperature: float = 0.4, max_output_tokens: int = 8192,
+             only_model: Optional[str] = None) -> str:
+        return self._generate(prompt, system, role, temperature, grounded, False, None, max_output_tokens, only_model).strip()
 
     def json(self, prompt: str, *, system: Optional[str] = None, schema: Optional[dict] = None,
              role: str = "text", grounded: bool = False, temperature: float = 0.4,
-             max_output_tokens: int = 8192, label: str = "json") -> Any:
-        raw = self._generate(prompt, system, role, temperature, grounded, True, schema, max_output_tokens)
+             max_output_tokens: int = 8192, label: str = "json", only_model: Optional[str] = None) -> Any:
+        raw = self._generate(prompt, system, role, temperature, grounded, True, schema, max_output_tokens, only_model)
         try:
             return extract_json(raw)
         except ValueError:
@@ -471,7 +490,7 @@ class GeminiLLM(LLM):
             self.save_debug(label + "-invalid-json", prompt, raw, "first reply was not valid JSON")
         again = (prompt + "\n\nYour previous reply was not valid JSON. Reply again with ONLY valid JSON, "
                  "no commentary and no code fences.")
-        raw = self._generate(again, system, role, min(temperature, 0.2), grounded, True, schema, max_output_tokens)
+        raw = self._generate(again, system, role, min(temperature, 0.2), grounded, True, schema, max_output_tokens, only_model)
         try:
             return extract_json(raw)
         except ValueError as exc:
@@ -480,7 +499,21 @@ class GeminiLLM(LLM):
 
 
 def get_llm(cfg: Any) -> LLM:
+    """One ordered chain of 'provider:model' entries per role (llm.text_chain / review_chain / fast_chain), across
+    Gemini and, when its two secrets are present, Cloudflare Workers AI. Without chain config: Gemini's own lists."""
     if cfg.mock:
         from .mock import MockLLM
         return MockLLM(cfg)  # type: ignore[return-value]
-    return GeminiLLM(cfg)
+    providers = list(cfg.get("llm.providers", ["gemini"]) or ["gemini"])
+    have = {}  # type: Dict[str, Any]
+    if "gemini" in providers and cfg.secret("GEMINI_API_KEY"):
+        have["gemini"] = GeminiLLM(cfg)
+    if "cloudflare" in providers and cfg.secret("CLOUDFLARE_API_TOKEN") and cfg.secret("CLOUDFLARE_ACCOUNT_ID"):
+        from .cloudflare import CloudflareLLM
+        have["cloudflare"] = CloudflareLLM(cfg)
+    if not have:
+        raise LLMError("No LLM provider configured: set GEMINI_API_KEY (and optionally CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID)", api_wide=True)
+    if len(have) == 1 and not cfg.get("llm.text_chain"):
+        return list(have.values())[0]
+    from .cloudflare import ChainLLM
+    return ChainLLM(cfg, have)  # type: ignore[return-value]

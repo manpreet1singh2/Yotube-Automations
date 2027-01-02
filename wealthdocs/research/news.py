@@ -18,7 +18,7 @@ import yaml
 
 from ..config import Config
 from ..models import NewsItem
-from .clients import fixtures_dir, get_client
+from .clients import fixtures_dir, get_client, safe_name
 
 log = logging.getLogger("wealthdocs.research")
 
@@ -223,17 +223,25 @@ def _fetch_news(cfg: Config, client, now) -> List[NewsItem]:
 
 
 def search_news(cfg: Config, query: str, client=None, limit: int = 10,
-                now: Optional[dt.datetime] = None) -> List[NewsItem]:
-    """Google News RSS search for a phrase (free). Empty list in mock mode or on failure."""
+                now: Optional[dt.datetime] = None, days: Optional[int] = None, on_error=None) -> List[NewsItem]:
+    """Google News RSS search for the exact phrase (free). In mock mode: items from a fixture file, if any.
+    Returns [] on failure (and calls `on_error(exc)`); spaced out by AGGREGATOR_DELAY to respect rate limits."""
     if cfg.mock:
-        return []
+        path = fixtures_dir(cfg) / ("news_%s.json" % safe_name(query))
+        if not path.exists():
+            return []
+        return [NewsItem.from_dict(d) for d in json.loads(path.read_text(encoding="utf-8"))][:limit]
     client = client or get_client(cfg)
-    days = int(cfg.get("research.max_news_age_days", 10))
+    days = int(days or cfg.get("research.max_news_age_days", 10))
     url = "https://news.google.com/rss/search?" + urlencode(
         {"q": '"%s" when:%dd' % (query, days), "hl": "en-US", "gl": "US", "ceid": "US:en"})
     try:
+        if AGGREGATOR_DELAY:
+            time.sleep(AGGREGATOR_DELAY)
         items = parse_feed(client.feed_bytes(url), {"name": "Google News", "aggregator": True})
     except Exception as exc:  # noqa: BLE001
         log.warning("news search failed for %s (%s)", query, exc)
+        if on_error:
+            on_error(exc)
         return []
     return filter_and_sort(items, days, now)[:limit]
